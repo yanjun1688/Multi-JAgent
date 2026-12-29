@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#11251f" />
+    <meta
+      name="description"
+      content="Multi-JAgent 交付指挥台：编排需求、产品、UI、前端、后端、测试与运维七个角色，用真实测试和部署证据完成软件交付。"
+    />
+    <title>Multi-JAgent · 交付指挥台</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2311251f'/%3E%3Cpath d='M16 42V22l16 10 16-10v20' fill='none' stroke='%23d8f36a' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='48' cy='37' r='4' fill='%23f07a5e'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <div id="app" class="app-shell" data-app="multijagent">
+      <div class="boot-screen" role="status" aria-live="polite">
+        <div class="boot-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="32" height="32" fill="none">
+            <path d="M9 33V15l15 10 15-10v18" stroke="currentColor" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="36" cy="29" r="3.4" fill="#f07a5e" />
+          </svg>
+        </div>
+        <p class="boot-title">Multi-JAgent</p>
+        <p class="boot-copy">正在接入交付指挥台…</p>
+      </div>
+    </div>
+    <div id="modal-root"></div>
+    <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+    <noscript>
+      <div class="noscript-note">交付指挥台需要启用 JavaScript，请启用后刷新页面。</div>
+    </noscript>
+  </body>
+</html>

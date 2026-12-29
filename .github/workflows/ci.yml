@@ -1,0 +1,54 @@
+name: Multi-JAgent CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Python ${{ matrix.python-version }} · lint & full test suite
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install project with development tools
+        run: python -m pip install -e ".[dev]"
+      - name: Lint Python
+        run: python -m ruff check src tests
+      - name: Syntax-check frontend JavaScript
+        run: |
+          node --check src/multijagent/web/static/app.js
+          node --check src/multijagent/demo_scenario/files/app/static/app.js
+      - name: Run unit and integration tests
+        run: python -m pytest -q
+
+  package:
+    name: Verify wheel bundles runtime assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel and import from an isolated install
+        run: |
+          python -m pip install build
+          python -m build --wheel
+          python -m venv /tmp/mj-wheel-venv
+          /tmp/mj-wheel-venv/bin/python -m pip install dist/*.whl
+          cd /tmp
+          /tmp/mj-wheel-venv/bin/python -c "from multijagent.providers.demo import load_demo_brief; from importlib import resources; root=resources.files('multijagent.demo_scenario'); assert root.joinpath('files/.github/workflows/ci.yml').is_file(); assert root.joinpath('files/app/static/app.js').is_file(); print(load_demo_brief().title)"
+          /tmp/mj-wheel-venv/bin/multijagent agents

@@ -1,0 +1,26 @@
+services:
+  deskflow:
+    build: .
+    image: deskflow:1.0.0
+    container_name: deskflow-demo
+    ports:
+      - "8765:8000"
+    environment:
+      DESKFLOW_DB: /data/deskflow.db
+    volumes:
+      - deskflow-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 30s
+      timeout: 4s
+      start_period: 8s
+      retries: 3
+
+volumes:
+  deskflow-data:
+    name: deskflow-demo-data

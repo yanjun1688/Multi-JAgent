@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeskFlow · 低保真线框图 v1.0</title>
+  <style>
+    :root { --forest:#16352f; --canvas:#f2f0e9; --surface:#fffdf8; --ink:#17251f; --muted:#66746d; --line:#c9c4b7; --lime:#d7f274; --coral:#e56c4e; }
+    * { box-sizing: border-box; }
+    body { margin:0; padding:36px; color:var(--ink); background:var(--canvas); font-family:"Segoe UI","Microsoft YaHei UI",sans-serif; font-size:13px; line-height:1.6; }
+    h1 { margin:0 0 4px; font-size:28px; letter-spacing:-.03em; }
+    h2 { margin:34px 0 10px; font-size:14px; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); }
+    p { margin:0 0 16px; color:var(--muted); }
+    .legend { display:flex; flex-wrap:wrap; gap:18px; margin:18px 0 0; font-size:11px; color:var(--muted); }
+    .legend b { color:var(--ink); }
+    .frame { display:grid; grid-template-columns:200px 1fr; min-height:560px; overflow:hidden; background:var(--surface); border:1.5px solid var(--ink); border-radius:6px; box-shadow:8px 8px 0 rgba(22,53,47,.12); }
+    .side { padding:18px 14px; color:#eaf2e6; background:var(--forest); }
+    .brand { display:flex; align-items:center; gap:8px; margin-bottom:22px; font-size:19px; font-weight:700; }
+    .brand i { width:28px; height:28px; border-radius:7px; background:var(--lime); }
+    .brand span { color:var(--lime); }
+    .workspace { padding:9px 10px; margin-bottom:18px; border:1px dashed rgba(255,255,255,.34); border-radius:8px; font-size:10px; color:rgba(255,255,255,.7); }
+    .nav { display:flex; flex-direction:column; gap:5px; }
+    .nav div { padding:8px 10px; border:1px dashed rgba(255,255,255,.25); border-radius:8px; color:rgba(255,255,255,.7); }
+    .nav .on { color:var(--forest); background:var(--lime); border-style:solid; border-color:var(--lime); font-weight:700; }
+    .side-foot { margin-top:100px; padding-top:12px; border-top:1px dashed rgba(255,255,255,.25); color:rgba(255,255,255,.62); font-size:10px; }
+    .main { min-width:0; }
+    .top { display:flex; justify-content:space-between; align-items:center; padding:12px 18px; border-bottom:1px solid var(--line); font-size:11px; color:var(--muted); }
+    .btn { display:inline-flex; align-items:center; padding:7px 12px; color:#fff; background:var(--forest); border:0; border-radius:99px; font-size:11px; }
+    .btn.light { color:var(--ink); background:var(--surface); border:1px solid var(--line); }
+    .btn.lime { color:var(--forest); background:var(--lime); }
+    .body { padding:22px 24px 26px; }
+    .eyebrow { margin-bottom:5px; font-family:Consolas,monospace; font-size:9px; letter-spacing:.15em; color:var(--muted); }
+    .body h3 { margin:0 0 6px; font-size:27px; letter-spacing:-.04em; line-height:1.15; }
+    .lead { max-width:470px; margin:0 0 16px; font-size:11px; }
+    .dot { color:var(--coral); }
+    .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-bottom:12px; }
+    .stat { min-height:84px; padding:11px; border:1.5px solid var(--ink); border-radius:8px; background:var(--surface); }
+    .stat small { display:block; color:var(--muted); font-size:9px; }
+    .stat strong { display:block; margin:7px 0 2px; font-family:Georgia,serif; font-size:28px; font-weight:500; line-height:1; }
+    .stat.dark { color:var(--lime); background:var(--forest); border-color:var(--forest); }
+    .stat.dark small { color:rgba(255,255,255,.6); }
+    .columns { display:grid; grid-template-columns:1.5fr .8fr; gap:10px; }
+    .stack { display:flex; flex-direction:column; gap:10px; min-width:0; }
+    .panel { padding:13px 14px; border:1px solid var(--line); border-radius:9px; background:var(--surface); }
+    .panel-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+    .panel-head b { font-size:12px; }
+    .panel-head span { font-size:9px; color:var(--muted); }
+    .row { display:grid; grid-template-columns:20px 1fr 25px; gap:8px; align-items:center; padding:8px 0; border-top:1px dashed var(--line); }
+    .row:first-of-type { border-top:0; }
+    .row .num { font-family:Consolas,monospace; font-size:9px; color:var(--muted); }
+    .row b { display:block; overflow:hidden; font-size:11px; white-space:nowrap; text-overflow:ellipsis; }
+    .row small { color:var(--muted); font-size:9px; }
+    .arrow { display:grid; width:24px; height:24px; border:1px solid var(--line); border-radius:50%; place-items:center; font-size:10px; }
+    .pillrow { display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+    .pill { padding:1px 6px; border-radius:99px; font-size:8px; font-weight:700; }
+    .urgent { color:#9d3f2b; background:#fae5de; }
+    .high { color:#8d5a10; background:#f9edd5; }
+    .open { color:#93601e; background:#f6ead7; }
+    .progress { color:#2d6488; background:#e2edf6; }
+    .resolved { color:#2b7052; background:#e2f1e8; }
+    .bar { height:7px; margin:5px 0 8px; overflow:hidden; border-radius:99px; background:#e8e4d9; }
+    .bar i { display:block; height:100%; width:72%; background:var(--forest); }
+    .bar-row { display:grid; grid-template-columns:40px 1fr 14px; gap:6px; align-items:center; margin:6px 0; font-size:9px; color:var(--muted); }
+    .bar-row .track { height:4px; border-radius:99px; background:#ece9e0; overflow:hidden; }
+    .bar-row .track i { display:block; height:100%; background:#d9a343; }
+    .note { background:#ece5d6; border-color:#d8d0bf; }
+    .note p { color:var(--muted); font-size:10px; }
+    .quote { margin-top:16px; font-family:Georgia,serif; font-size:13px; color:var(--ink); }
+    .table-head, .table-row { display:grid; grid-template-columns:62px 1.6fr .7fr .6fr .6fr .6fr; gap:6px; align-items:center; padding:8px 4px; }
+    .table-head { color:var(--muted); font-size:8px; text-transform:uppercase; letter-spacing:.08em; border-bottom:1px solid var(--line); }
+    .table-row { border-bottom:1px dashed var(--line); font-size:10px; }
+    .table-row b { font-size:10px; }
+    .table-row small { color:var(--muted); font-size:8px; }
+    .filters { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:10px; }
+    .seg { padding:5px 8px; border:1px solid var(--line); border-radius:99px; font-size:9px; color:var(--muted); }
+    .seg.on { color:#fff; background:var(--forest); border-color:var(--forest); }
+    .search { flex:1; min-width:120px; padding:5px 9px; border:1px solid var(--line); border-radius:99px; font-size:9px; color:var(--muted); }
+    .overlay { display:grid; grid-template-columns:1fr 360px; gap:12px; align-items:stretch; }
+    .scrim { background:repeating-linear-gradient(135deg, rgba(22,53,47,.12) 0 6px, rgba(22,53,47,.06) 6px 12px); border:1px dashed var(--line); border-radius:8px; min-height:500px; display:grid; place-items:center; color:var(--muted); font-size:10px; }
+    .drawer { padding:16px; background:var(--surface); border:1.5px solid var(--ink); border-radius:8px 0 0 8px; box-shadow:-7px 7px 0 rgba(22,53,47,.12); }
+    .drawer h3 { margin:8px 0 5px; font-size:19px; line-height:1.25; }
+    .desc { color:var(--muted); font-size:10px; margin-bottom:12px; }
+    .meta { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:10px 0; margin-bottom:12px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); font-size:10px; }
+    .meta small { display:block; color:var(--muted); font-size:8px; }
+    .steps { display:flex; align-items:center; gap:5px; margin:8px 0 12px; font-size:9px; color:var(--muted); }
+    .steps b { display:grid; width:19px; height:19px; border:1px solid var(--line); border-radius:50%; place-items:center; font-size:8px; }
+    .steps .done b { background:#e4f0ea; border-color:#b9d8c7; color:#2f6b55; }
+    .steps .now { color:var(--ink); font-weight:700; }
+    .comment { display:flex; gap:6px; margin:8px 0; }
+    .avatar { flex:none; width:19px; height:19px; border-radius:50%; background:#dcebe3; display:grid; place-items:center; font-size:8px; }
+    .bubble { flex:1; padding:6px 8px; border:1px solid var(--line); border-radius:2px 8px 8px 8px; background:#f7f5ee; font-size:9px; }
+    .typing { height:44px; margin-top:8px; border:1px solid var(--line); border-radius:7px; background:#fff; color:var(--muted); font-size:9px; padding:6px 8px; }
+    .modal { max-width:490px; margin:0 auto; padding:17px 19px; background:var(--surface); border:1.5px solid var(--ink); border-radius:10px; box-shadow:7px 7px 0 rgba(22,53,47,.12); }
+    .modal h3 { margin:3px 0 4px; font-size:21px; letter-spacing:-.03em; }
+    .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    .field { min-height:44px; margin-top:8px; padding:7px 9px; border:1px solid var(--line); border-radius:6px; color:var(--muted); font-size:9px; }
+    .field.full { grid-column:1/-1; min-height:64px; }
+    .chips { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; margin-top:8px; }
+    .chips span { text-align:center; padding:6px; border:1px solid var(--line); border-radius:6px; font-size:9px; }
+    .chips .on { color:#fff; background:var(--ink); border-color:var(--ink); }
+    .actions { display:flex; justify-content:flex-end; gap:6px; margin-top:12px; }
+    @media (max-width:900px) { body { padding:16px; } .frame { grid-template-columns:1fr; } .side { display:flex; gap:8px; align-items:center; padding:10px; } .brand { margin:0; } .workspace,.side-foot { display:none; } .nav { flex-direction:row; margin-left:auto; } .columns,.overlay { grid-template-columns:1fr; } .stats { grid-template-columns:repeat(2,1fr); } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="eyebrow">MULTI-JAGENT · UI DESIGN · WIREFRAME v1.0</div>
+    <h1>DeskFlow 低保真线框图 <span class="dot">.</span></h1>
+    <p>用于对齐信息层级、主要操作与浮层关系；颜色为最终令牌的近似示意，细节以 UI 规范与 design-system.json 为准。</p>
+    <div class="legend"><span><b>实线框</b> 面板/卡片</span><span><b>虚线</b> 占位或分隔</span><span><b>深松绿底</b> 行动/焦点</span><span><b>黄绿</b> 导航活动与 SLA</span><span>断点：1440 / 1080 / 860 / 620</span></div>
+  </header>
+
+  <h2>01 · 总览 / Overview</h2>
+  <section class="frame">
+    <aside class="side">
+      <div class="brand"><i></i>Desk<span>Flow</span></div>
+      <div class="workspace">工作区 · 内部服务台 LIVE</div>
+      <nav class="nav"><div class="on">01 &nbsp; 总览</div><div>02 &nbsp; 全部工单</div><div>03 &nbsp; 我的请求</div></nav>
+      <div class="side-foot"><b style="font-family:Georgia,serif;font-size:24px;color:#d7f274">75.0%</b><br>SLA 达标率 · 基于已解决工单<br><br>陈予安 · 行政部</div>
+    </aside>
+    <div class="main">
+      <div class="top"><span>WORKSPACE / 总览</span><span>● 服务在线 &nbsp; <button class="btn">+ 新建工单</button></span></div>
+      <div class="body">
+        <div class="eyebrow">12月29日星期二 · SERVICE OVERVIEW</div>
+        <h3>早上好，予安<span class="dot">.</span></h3>
+        <p class="lead">这里是今天的服务台脉搏。<b>6</b> 张工单仍在流转，其中 <b>2</b> 张需要优先回应。</p>
+        <div class="stats">
+          <div class="stat"><small>待处理</small><strong>3</strong><small>等待服务台响应</small></div>
+          <div class="stat"><small>处理中</small><strong>3</strong><small>工程师正在跟进</small></div>
+          <div class="stat"><small>已解决</small><strong>4</strong><small>今天已解决 N 张</small></div>
+          <div class="stat dark"><small>SLA 达标率</small><strong>75.0%</strong><small>按已解决工单的时效口径</small></div>
+        </div>
+        <div class="columns">
+          <div class="stack">
+            <div class="panel">
+              <div class="panel-head"><b>需要优先关注</b><span>PRIORITY QUEUE · 查看全部 ↗</span></div>
+              <div class="row"><span class="num">01</span><div><div class="pillrow"><span class="pill urgent">● 紧急</span><span class="num">#TK-1042</span></div><b>财务共享盘登录后一直提示无权限</b><small>陈予安 提交 · 林哲 处理 · 38 分钟前</small></div><span class="arrow">↗</span></div>
+              <div class="row"><span class="num">02</span><div><div class="pillrow"><span class="pill urgent">● 紧急</span><span class="num">#TK-1041</span></div><b>VPN 连接成功但无法访问内网</b><small>梁可 提交 · 周淼 处理 · 25 分钟前</small></div><span class="arrow">↗</span></div>
+              <div class="row"><span class="num">03</span><div><div class="pillrow"><span class="pill high">● 高</span><span class="num">#TK-1040</span></div><b>三楼会议室 Wi-Fi 频繁掉线</b><small>顾清 提交 · 等待分配 · 1 小时前</small></div><span class="arrow">↗</span></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head"><b>最近工单</b><span>RECENT ACTIVITY · 全部工单 →</span></div>
+              <div class="row"><span class="num">01</span><div><b>财务共享盘登录后一直提示无权限</b><small>#TK-1042 · 陈予安 · 账号与权限</small></div><div class="pillrow" style="justify-content:flex-end"><span class="pill urgent">紧急</span><span class="pill open">待处理</span></div></div>
+              <div class="row"><span class="num">02</span><div><b>VPN 连接成功但无法访问内网</b><small>#TK-1041 · 梁可 · 网络与连接</small></div><div class="pillrow" style="justify-content:flex-end"><span class="pill urgent">紧急</span><span class="pill progress">处理中</span></div></div>
+              <div class="row"><span class="num">03</span><div><b>设计部共享盘无法访问</b><small>#TK-1036 · 顾清 · 网络与连接</small></div><div class="pillrow" style="justify-content:flex-end"><span class="pill high">高</span><span class="pill resolved">已解决</span></div></div>
+            </div>
+          </div>
+          <div class="stack">
+            <div class="panel">
+              <div class="panel-head"><b>工单构成</b><span>共 10 张</span></div>
+              <div class="bar"><i style="width:30%;background:#dba74f"></i></div>
+              <div class="pillrow"><span>待处理 3</span><span>处理中 3</span><span>已解决 4</span></div>
+              <div class="bar-row"><span>紧急</span><span class="track"><i style="width:20%;background:#d36d53"></i></span><span>2</span></div>
+              <div class="bar-row"><span>高</span><span class="track"><i style="width:30%;background:#d9a343"></i></span><span>3</span></div>
+              <div class="bar-row"><span>中</span><span class="track"><i style="width:40%;background:#709bb1"></i></span><span>4</span></div>
+              <div class="bar-row"><span>低</span><span class="track"><i style="width:10%;background:#92a394"></i></span><span>1</span></div>
+            </div>
+            <div class="panel note">
+              <div class="panel-head"><b>值班备忘</b><span>DESK NOTES</span></div>
+              <p>今日值班：林哲 · 周淼<br>SLA 口径：紧急 4h · 高 8h · 中 24h · 低 48h<br>服务时间：工作日 09:00 – 18:00</p>
+              <div class="quote">“把问题说清楚，<br>就解决了一半。”</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <h2>02 · 工单管理 / Tickets</h2>
+  <section class="frame">
+    <aside class="side"><div class="brand"><i></i>Desk<span>Flow</span></div><div class="workspace">工作区 · 内部服务台 LIVE</div><nav class="nav"><div>01 &nbsp; 总览</div><div class="on">02 &nbsp; 全部工单</div><div>03 &nbsp; 我的请求</div></nav><div class="side-foot">陈予安 · 行政部</div></aside>
+    <div class="main">
+      <div class="top"><span>WORKSPACE / 全部工单</span><span>● 服务在线 &nbsp; <button class="btn">+ 新建工单</button></span></div>
+      <div class="body">
+        <div class="eyebrow">ALL TICKETS</div><h3>工单管理</h3><p class="lead">从提交到解决，每一步都有迹可循。</p>
+        <div class="panel" style="padding:11px 13px">
+          <div class="filters"><span class="seg on">全部</span><span class="seg">待处理</span><span class="seg">处理中</span><span class="seg">已解决</span><span class="search">⌕ 搜索标题、编号或提交人</span><span class="seg">全部优先级 ▾</span><span class="seg">全部分类 ▾</span></div>
+          <div style="font-size:9px;color:var(--muted);padding-bottom:6px">找到 10 张工单</div>
+          <div class="table-head"><span>编号</span><span>工单</span><span>提交人</span><span>处理人</span><span>优先级</span><span>状态</span></div>
+          <div class="table-row"><span class="num">#TK-1042</span><div><b>财务共享盘登录后一直提示无权限</b><br><small>账号与权限 · 2 条评论</small></div><span>陈予安</span><span>林哲</span><span class="pill urgent">紧急</span><span class="pill open">待处理</span></div>
+          <div class="table-row"><span class="num">#TK-1041</span><div><b>VPN 连接成功但无法访问内网</b><br><small>网络与连接 · 2 条评论</small></div><span>梁可</span><span>周淼</span><span class="pill urgent">紧急</span><span class="pill progress">处理中</span></div>
+          <div class="table-row"><span class="num">#TK-1040</span><div><b>三楼会议室 Wi-Fi 频繁掉线</b><br><small>网络与连接 · 1 条评论</small></div><span>顾清</span><span>待分配</span><span class="pill high">高</span><span class="pill open">待处理</span></div>
+          <div class="table-row"><span class="num">#TK-1036</span><div><b>设计部共享盘无法访问</b><br><small>网络与连接 · 2 条评论</small></div><span>顾清</span><span>周淼</span><span class="pill high">高</span><span class="pill resolved">已解决</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <h2>03 · 详情抽屉与新建弹窗 / Overlays</h2>
+  <section class="overlay">
+    <div>
+      <div class="eyebrow" style="margin-bottom:6px">A · 工单详情抽屉（列表上方，右侧滑入）</div>
+      <div class="scrim"><span>↓ 列表在遮罩下保持上下文<br>点击遮罩 / 关闭按钮 / Escape 关闭</span></div>
+      <div class="drawer" style="margin-top:10px;border-radius:8px">
+        <div class="panel-head"><span class="eyebrow">TICKET DETAIL<br><b style="font-family:Consolas,monospace;font-size:10px">#TK-1042</b></span><span class="arrow">×</span></div>
+        <div class="pillrow"><span class="pill urgent">● 紧急</span><span class="pill open">● 待处理</span><span style="font-size:9px;color:var(--muted)">账号与权限</span></div>
+        <h3>财务共享盘登录后一直提示无权限</h3>
+        <p class="desc">今天上午开始，输入域账号登录财务共享盘后页面提示「您没有访问该资源的权限」，重启电脑和更换浏览器都没有解决。</p>
+        <div class="meta"><div><small>提交人</small>陈予安</div><div><small>处理人</small>林哲 ▾</div><div><small>提交时间</small>2026/12/29 21:12</div><div><small>最近更新</small>38 分钟前</div></div>
+        <small style="color:var(--muted);font-size:9px">处理进度</small>
+        <div class="steps"><span class="now"><b>1</b> 已提交</span><span>──</span><span><b>2</b> 处理中</span><span>──</span><span><b>3</b> 已解决</span></div>
+        <button class="btn" style="width:100%;justify-content:center;padding:9px">开始处理 →</button>
+        <div style="margin-top:13px;border-top:1px solid var(--line);padding-top:10px"><b style="font-size:11px">评论与进展 <span class="pill">2</span></b>
+          <div class="comment"><span class="avatar">陈</span><div class="bubble"><b>陈予安</b> · 1 小时前<br>已尝试清理浏览器缓存，仍然复现。</div></div>
+          <div class="comment"><span class="avatar">林</span><div class="bubble"><b>林哲</b> · 38 分钟前<br>正在核对 AD 安全组，预计 30 分钟内同步权限。</div></div>
+          <div class="typing">记录进展、补充信息，或告诉同事下一步需要什么…</div>
+          <div class="actions"><span style="margin-right:auto;font-size:9px;color:var(--muted);align-self:center">陈予安 的身份回复</span><button class="btn">发送回复</button></div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <div class="eyebrow" style="margin-bottom:6px">B · 新建工单弹窗（居中，640px，双列字段）</div>
+      <div class="scrim" style="min-height:auto;padding:12px">
+        <div class="modal" style="width:100%">
+          <div class="panel-head"><span><span class="eyebrow">NEW REQUEST</span><h3 style="margin:2px 0 0">新建工单</h3></span><span class="arrow">×</span></div>
+          <p style="font-size:10px;margin-bottom:6px">把问题说清楚，服务台就能更快接住它。</p>
+          <div class="field full"><b>工单标题 *</b><br>例如：财务共享盘无法访问</div>
+          <div class="field full"><b>问题描述 *</b><br>发生了什么？你尝试过哪些操作？对工作有什么影响？<br><span style="float:right">0 / 1000</span></div>
+          <div class="grid2"><div class="field"><b>问题分类</b><br>其他 ▾</div><div class="field"><b>联系人 *</b><br>陈予安</div></div>
+          <div style="margin-top:10px"><b style="font-size:9px">紧急程度</b><div class="chips"><span>低</span><span class="on">中</span><span>高</span><span>紧急</span></div><div style="font-size:8px;color:var(--muted);margin-top:5px">紧急工单的响应时效目标为 4 小时，请按真实影响选择。</div></div>
+          <div class="actions"><button class="btn light">取消</button><button class="btn">✈ 提交工单</button></div>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:11px;border-style:dashed">
+        <b style="font-size:11px">交互备注</b>
+        <p style="font-size:10px;margin-top:6px">字段错误出现在各字段下方，并聚焦首个错误；提交中按钮显示 spinner；成功后关闭弹窗、刷新队列与统计、自动打开新工单详情并弹出成功 toast。移动端 ≤620px：弹窗贴底、单列、抽屉满宽。</p>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

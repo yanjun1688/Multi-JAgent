@@ -1,0 +1,41 @@
+services:
+  multijagent:
+    build: .
+    image: multi-jagent:1.0.0
+    container_name: multijagent-control
+    ports:
+      - "8787:8787"
+      - "8765:8765"
+    environment:
+      MULTIJ_PROVIDER: ${MULTIJ_PROVIDER:-demo}
+      MULTIJ_BASE_URL: ${MULTIJ_BASE_URL:-https://api.deepseek.com/v1}
+      MULTIJ_MODEL: ${MULTIJ_MODEL:-deepseek-chat}
+      MULTIJ_API_KEY: ${MULTIJ_API_KEY:-}
+      MULTIJ_TEMPERATURE: ${MULTIJ_TEMPERATURE:-0.2}
+      MULTIJ_MAX_TURNS: ${MULTIJ_MAX_TURNS:-16}
+      MULTIJ_MAX_REWORK_CYCLES: ${MULTIJ_MAX_REWORK_CYCLES:-2}
+      MULTIJ_HOST: 0.0.0.0
+      MULTIJ_PORT: 8787
+      MULTIJ_DEPLOY_HOST: 0.0.0.0
+      MULTIJ_DEPLOY_PORT: 8765
+      MULTIJ_HOME: /app
+    volumes:
+      - multijagent-data:/app/data
+      - multijagent-runs:/app/runs
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health', timeout=3)"
+      interval: 30s
+      timeout: 4s
+      start_period: 8s
+      retries: 3
+
+volumes:
+  multijagent-data:
+    name: multijagent-data
+  multijagent-runs:
+    name: multijagent-runs

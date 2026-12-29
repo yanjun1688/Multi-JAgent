@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#16352f" />
+    <meta
+      name="description"
+      content="DeskFlow 内部 IT 服务台：提交、跟进并解决每一张工单，让服务有迹可循。"
+    />
+    <title>DeskFlow · 内部 IT 服务台</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2316352f'/%3E%3Cpath d='M18 22h28v10a6 6 0 0 0 0 12v6H18v-6a6 6 0 0 0 0-12V22Z' fill='%23d7f274'/%3E%3Cpath d='M32 25v14' stroke='%2316352f' stroke-width='4' stroke-linecap='round' stroke-dasharray='2 5'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <div id="app" class="app-shell" data-app="deskflow">
+      <div class="boot-screen" role="status" aria-live="polite">
+        <div class="boot-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="34" height="34" fill="none">
+            <path d="M11 14h26v9a5 5 0 0 0 0 10v7H11v-7a5 5 0 0 0 0-10v-9Z" fill="currentColor" />
+            <path d="M24 17v20" stroke="#16352f" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="2 5" />
+          </svg>
+        </div>
+        <p class="boot-title">DeskFlow</p>
+        <p class="boot-copy">正在打开服务台…</p>
+      </div>
+    </div>
+    <div id="modal-root"></div>
+    <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+    <noscript>
+      <div class="noscript-note">DeskFlow 需要启用 JavaScript 才能加载工单工作台，请启用后刷新页面。</div>
+    </noscript>
+  </body>
+</html>

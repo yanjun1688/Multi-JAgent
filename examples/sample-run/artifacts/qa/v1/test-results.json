@@ -1,0 +1,294 @@
+{
+  "version": 1,
+  "generated_at": "2026-12-29T15:04:47Z",
+  "started_at": "2026-12-29T15:04:38Z",
+  "command": "python -m pytest tests -q",
+  "exit_code": 0,
+  "timed_out": false,
+  "duration_seconds": 8.52,
+  "ok": true,
+  "total": 46,
+  "passed": 46,
+  "failed": 0,
+  "errors": 0,
+  "skipped": 0,
+  "cases": [
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_001_overview_metrics_reflect_current_queue",
+      "status": "passed",
+      "duration": 0.116,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_002_search_and_filters_can_be_combined_and_cleared",
+      "status": "passed",
+      "duration": 0.097,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_003_employee_submission_appears_at_top_of_its_priority_band",
+      "status": "passed",
+      "duration": 0.12,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_004_ticket_moves_through_lifecycle_and_can_be_reopened",
+      "status": "passed",
+      "duration": 0.161,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_005_collaboration_comments_are_visible_to_the_next_reader",
+      "status": "passed",
+      "duration": 0.212,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_006_sla_is_measured_against_priority_targets",
+      "status": "passed",
+      "duration": 0.134,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_007_interface_exposes_accessible_responsive_contract",
+      "status": "passed",
+      "duration": 0.202,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_acceptance::test_ac_008_data_survives_an_application_restart_without_reseeding",
+      "status": "passed",
+      "duration": 0.173,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_health_contract",
+      "status": "passed",
+      "duration": 0.081,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_seeded_tickets_are_sorted_active_first",
+      "status": "passed",
+      "duration": 0.07,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_filter_by_status_priority_category_and_requester[params0-TK-1042]",
+      "status": "passed",
+      "duration": 0.079,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_filter_by_status_priority_category_and_requester[params1-TK-1041]",
+      "status": "passed",
+      "duration": 0.078,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_filter_by_status_priority_category_and_requester[params2-TK-1041]",
+      "status": "passed",
+      "duration": 0.088,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_filter_by_status_priority_category_and_requester[params3-TK-1040]",
+      "status": "passed",
+      "duration": 0.08,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_filter_by_status_priority_category_and_requester[params4-TK-1042]",
+      "status": "passed",
+      "duration": 0.09,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_filter_by_status_priority_category_and_requester[params5-TK-1034]",
+      "status": "passed",
+      "duration": 0.087,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_search_matches_title_description_id_and_requester",
+      "status": "passed",
+      "duration": 0.139,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_search_treats_like_wildcards_as_literal_characters",
+      "status": "passed",
+      "duration": 0.09,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_invalid_filters_are_rejected",
+      "status": "passed",
+      "duration": 0.088,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_defaults_and_persistence",
+      "status": "passed",
+      "duration": 0.139,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides0]",
+      "status": "passed",
+      "duration": 0.094,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides1]",
+      "status": "passed",
+      "duration": 0.09,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides2]",
+      "status": "passed",
+      "duration": 0.091,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides3]",
+      "status": "passed",
+      "duration": 0.091,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides4]",
+      "status": "passed",
+      "duration": 0.094,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides5]",
+      "status": "passed",
+      "duration": 0.102,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides6]",
+      "status": "passed",
+      "duration": 0.104,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides7]",
+      "status": "passed",
+      "duration": 0.096,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides8]",
+      "status": "passed",
+      "duration": 0.104,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides9]",
+      "status": "passed",
+      "duration": 0.095,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_create_ticket_validation[overrides10]",
+      "status": "passed",
+      "duration": 0.096,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_get_unknown_ticket_returns_404",
+      "status": "passed",
+      "duration": 0.08,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_ticket_lifecycle_sets_and_clears_resolved_at",
+      "status": "passed",
+      "duration": 0.195,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_patch_assignee_priority_and_reject_empty_or_unknown",
+      "status": "passed",
+      "duration": 0.161,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_comments_are_persisted_counted_and_timestamped",
+      "status": "passed",
+      "duration": 0.182,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_stats_counts_sla_and_distributions",
+      "status": "passed",
+      "duration": 0.087,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_stats_follow_a_new_ticket_through_to_resolution",
+      "status": "passed",
+      "duration": 0.152,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_api::test_openapi_and_swagger_docs_are_available",
+      "status": "passed",
+      "duration": 0.137,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_index_serves_the_application_shell",
+      "status": "passed",
+      "duration": 0.076,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_static_assets_are_served_with_correct_content_types",
+      "status": "passed",
+      "duration": 0.094,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_frontend_uses_real_api_endpoints_and_escapes_untrusted_text",
+      "status": "passed",
+      "duration": 0.082,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_frontend_has_dialog_keyboard_and_overlay_contracts",
+      "status": "passed",
+      "duration": 0.078,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_styles_define_focus_motion_and_responsive_rules",
+      "status": "passed",
+      "duration": 0.084,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_application_is_self_contained_for_offline_use",
+      "status": "passed",
+      "duration": 0.103,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_ui_copy_and_brand_are_present",
+      "status": "passed",
+      "duration": 0.094,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-150437-88f4d3.workspace.tests.test_ui::test_api_404_is_json_even_when_ui_routes_exist",
+      "status": "passed",
+      "duration": 0.084,
+      "message": ""
+    }
+  ],
+  "failures": []
+}
