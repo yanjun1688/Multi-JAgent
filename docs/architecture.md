@@ -298,3 +298,93 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 - 示例工程由 QA 阶段生成 46 个 pytest 用例（30 API 契约 + 8 UI 静态契约 + 8 验收场景），实际运行结果见 `examples/sample-run/artifacts/qa/v1/test-report.md` 与 `test-results.json`。
 - 实机浏览器验证（非 CI 依赖）：Playwright + 本机 Chrome 对控制台（总览、运行列表、运行详情、角色矩阵、系统、新建弹窗、产物抽屉）与已部署的 DeskFlow（总览、列表、新建、流转、评论、搜索、我的请求、375px 移动端）进行点击、截图、控制台错误和横向溢出检查；截图收录在 `docs/screenshots/`。
 - 当前环境 Docker daemon 未运行，因此容器镜像未在本机构建；Dockerfile/Compose 经语法配置检查与实际 Docker 构建由 CI workflow 覆盖。本地 Python 部署路径已实际验证。README 如实标注这一环境差异。
+
+---
+
+## 13. v2.0 增补（优先于上文早期表述）
+
+本节记录 2.0.0 的增量设计。前文对七阶段、门禁、权限、返工、存储与部署的基础描述仍然有效；涉及**上下文压缩、取消/恢复、并发恢复、访问保护、事件流、导出与预算**时，以本节为准。
+
+### 13.1 上下文治理：以“完整轮次”为单位，绝不改写工具调用参数
+
+首次真实 `deepseek-flash` 长跑暴露了两个问题，并先后在 v2 中修复：
+
+1. **写文件参数回灌导致平方增长**：模型写出的文件内容原样留在 assistant tool_call 历史里，下一轮提示又包含全部生成内容。该次试跑在一个阶段内把输入 Token 从约 4.8k 推到 51k。
+2. **“省略占位符”被复制回文件**：第一版修复把历史里的 `write_file.content` 换成可读占位符，真实模型在修复门禁问题时把占位符当作内容写入 `app/main.py`，且反复复用了省略后的参数。写入层现拒绝占位符，但根因是**不能向模型提供看似可复制的伪工具参数**。
+
+最终实现（`src/multijagent/agents/base.py`）：
+
+- `_assistant_message` **始终保留真实工具调用参数**，符合 OpenAI tool protocol。
+- `prune_successful_write_rounds(messages, start_index)`：一轮工具调用若全部成功、且含大内容写入（>1200 字符，整轮压缩价值 ≥3000 字符），就把该轮**完整移除**（assistant tool_calls + 所有匹配的 tool 结果），在原位置放一条 `system` 摘要，例如“write_file(app/main.py, 30460 字符) 已落盘；如需修改先用 read_file”。不再留下伪 `content` 或 `content_chars` 参数。模型靠读取工具拿回实际内容。
+- **失败的写入绝不压缩**：写参数 JSON 被截断、被沙箱拒绝、占位符被拒绝等失败轮次原样保留，模型能看到真实错误并修正。`finish_reason=length` 会给“缩短/拆分写入”的明确提示。
+- `compact_history(messages, budget)`：当整段历史仍超过 `LLM_HISTORY_CHAR_BUDGET`（默认 120,000 字符），从最早开始**丢弃完整工具轮次**，插入一条 `system` 省略说明。只在非 `tool` 消息边界切分，绝不会留下孤立的 tool 结果；system prompt 与初始 user brief 不动。最后至少保留最后一个完整轮次以保证工具协议有效，即使暂时超预算。
+- 成功压缩都会记 `context_compacted` 审计事件；写入轮次的 `data.phase="write_prune"`，整段丢弃则由运行循环记录 before/after 字符数。
+- 写入层 defense-in-depth：`Workspace.write_text` / `ArtifactStore.write_text` 拒绝内容 ≤1200 字符且包含省略标记的占位符；`ToolBox._content_arg` 对付 `content_omitted` 的复用参数给出“不要复用、先 read_file”的明确错误。
+
+> 真实运行结果与修复过程见 README「真实模型验证记录」。该设计决定不是理论推演，而是由两次真实失败推动的。
+
+### 13.2 Token 预算与输出控制
+
+- `LLM_MAX_OUTPUT_TOKENS`（默认 8,192）→ 请求 `max_tokens`；真实 DeepSeek 验证 32768 可用。单次写入过大时，模型应拆分为 `app/` 下多个模块（提示词已授权并可拆 `core.py`、`services.py`、`queries.py` 等；`app/main.py` 入口与静态目录归属不变）。
+- `LLM_HISTORY_CHAR_BUDGET`（默认 120,000 字符，最低 20,000）。
+- `LLM_MAX_TOTAL_TOKENS`（默认 2,000,000；0 表示不设硬上限）：**每次模型返回后立刻检查** `input_tokens + output_tokens`（SQLite runs 累计），达到即抛出 `TokenBudgetExceeded`，`Orchestrator._finish_budget_exceeded` 不做返工，直接：停止该 run 的托管部署（若有）→ 当前阶段 + `token_budget` failed check → run `failed` → `run_failed` 事件（`data.reason="token_budget"`）。会话查询方法 `Database.get_token_totals`。可通过 `multijagent resume RUN_ID` 在调高预算后继续（预算按累计 Token 判断，不会“恢复即清零”）。
+- OpenAI provider 解析 `usage`、`finish_reason`、`reasoning_content` 并返回；`reasoning_content` 会回传 assistant 历史；429/5xx 按 `Retry-After` 或退避重试（默认共 2 次）；400/413/422 的错误消息提醒上下文/token 限制。
+- `doctor --live` 只调用 GET `/models`；不发起计费 chat。
+
+### 13.3 取消、恢复说明与多进程恢复归属
+
+- `run.cancel_requested` 与 `RunStatus.cancelled`、`StageStatus.cancelled`；`POST /api/runs/{id}/cancel` 返回当前 run（202/200 语义由状态体现）。`RunService.cancel_run` 对 queued/running 写标志与 `run_cancel_requested` 事件：若本进程有活动线程，等它协作退出；若没有活动线程但另一进程的 `worker_pid` 还活着，也只置标志，由 worker 退出；仅当 run 无人认领（或 owner 已死）才立即持久化 cancelled。
+- `DeliveryAgent` 在 loop 顶部、provider 返回后、每个 tool 调用前检查 `AgentContext.is_cancelled`（DB 标志），抛出 `RunCancelled`。`Orchestrator` 将当前阶段标 cancelled（summary “用户已取消运行”）、停止已有部署、`finish_run("cancelled")`、事件 `run_cancelled`。取消后可 `resume`，从最早未完成阶段重新开始；`set_run_queued` 会清理 cancel_requested。
+- `resume_run(run_id, background=True, note=...)`：可选“操作者恢复说明”≤4000 字符，会注入**从最早未完成阶段起的所有后续阶段** feedback（因中断而丢失的 QA 返工反馈可用它重建）；事件 `run_resume_note` 记录预览与 `data.applies_to`，`run_resumed` 记录 start_stage。API：`POST /api/runs/{id}/resume` JSON 可选 `{"note":"..."}`；CLI：`multijagent resume RUN_ID --note "..."`；控制台恢复按钮不传 note。该机制用于从真实模型事故（文件被截断/内容损坏）恢复并明确修复指令。
+- `runs.worker_pid`：`RunService._spawn` / 同步运行前写入 `os.getpid()`；`finish_run` 与 `set_run_queued` 清空。`Database.recover_interrupted()` 只把 `worker_pid IS NULL` 或进程已不存在的 queued/running 标记 interrupted，并把对应 running stages 标 interrupted；活着的 CLI/dashboard worker 不被误伤。PID 存活检查 Windows 用 `OpenProcess`，POSIX 用 `os.kill(pid, 0)`（`_pid_alive` 可测试替换）。启动第二个控制台不再自动中断另一个进程正在跑的 run。
+
+### 13.4 事件流：SSE + 轮询降级
+
+- `GET /api/runs/{run_id}/events/stream?after=0`：FastAPI `StreamingResponse`，`media_type=text/event-stream`，`Cache-Control: no-cache, no-transform`，`X-Accel-Buffering: no`。每 0.45s 检查 `db.get_events_after(run_id,last_id,500)` 与 `get_run_lifecycle`；每条普通事件写 `id: <event id>\ndata: <event json>\n\n`（无 event 名，前端 `onmessage` 统一处理）；终态且无新事件后发送 `event: stream_end` 并结束；10s 无事件发 `: keep-alive`；DB 错误发 `event: stream_error`；客户端断开经 `request.is_disconnected()` 退出。进入流前调用 `service.get_run` 做题 404 校验。
+- 数据库：`get_events_after`（limit 1..1000）、`get_run_lifecycle`（只读 status/current_stage/updated_at/cancel_requested，避免轮询拉全量 events/artifacts）。
+- 前端：`syncRunEventStream(runId, run)` 仅在 active run 时用 EventSource；事件经 180ms 去抖后 `loadRun` + `refreshRuns`；`stream_end` 触发收尾刷新并关闭；路由切换/完成/取消时关闭；1.4s 轮询保留为断线/代理不支持 SSE 的兜底。渲染时避免覆盖打开中的产物抽屉（刷新调度在 createOpen 时跳过；后续轮询兜底）。
+- 认证开启时：同源 EventSource 自动携带 HttpOnly Cookie；Bearer 客户端调用流接口用 header。SSE 事件不含 API Key、环境变量或 workspace 本地路径等敏感字段（事件本来仅审计摘要）。
+
+### 13.5 便携交付包导出
+
+- `src/multijagent/export.py::build_run_export(db, runs_dir, run_id)` → `(zip_bytes, "<run_id>-delivery.zip")`；`GET /api/runs/{id}/export` 与 `multijagent export RUN_ID [-o FILE]` 使用同一实现。
+- zip 内容：`README.txt`、脱敏 `run-summary.json`（去掉 `workspace_path`，`workspace_root:"workspace"`，每个 artifact 增加 `archive_path`）、`artifacts/<stage>/v<n>/<name>` **全部版本**、`workspace/...` 交付工作区。
+- 排除：`__pycache__`、`.pytest_cache`、`.ruff_cache`、`.venv`、`data`、`node_modules`、`.git`、`.env` 与 `.env.*`（保留 `.env.example`）、`*.db`、`*.log`、`*.pyc`、符号链接；上限 200MB（413）。导出前验证 run 存在（404）。该排除是安全边界，不是“可配置打包任意目录”。
+- 与 `examples/sample-run/` 的关系：示例快照是手工复制的审计证据（脱敏），与真实 API 导出的 zip 独立；导出包可在任意机器解压复核产物、源码与摘要。
+
+### 13.6 可选访问保护与 HTTP 加固
+
+- `Settings.access_token` 读取 `MULTIJ_ACCESS_TOKEN`（默认空）。**为空时不改变原本地体验**；非空时 middleware 对所有 `/api/*` 除 `/api/health`、`/api/ready`、`/api/auth/login`、`/api/auth/status` 外要求：
+  - `Authorization: Bearer <token>`（常量时间 `hmac.compare_digest`）或
+  - HttpOnly、SameSite=Strict、Path=/、7 天有效的 `multij_access` Cookie。
+  不满足返回 401 JSON；静态 shell (`/`, `/static/*`) 保持可取，以便前端展示登录门。`/api/docs` 在开启保护时也需要登录 Cookie/Bearer；`/openapi.json` 仍为 FastAPI 默认公开（schema 不含数据/密钥）。
+- 新路由：`GET /api/auth/status`（{required, authenticated}）、`POST /api/auth/login` `{token}`（错误 401“访问令牌不正确”，成功设 Cookie）、`POST /api/auth/logout`（清 Cookie；自身受保护）。`AuthRequest.token` 长度 1..1024。注意：共享令牌不是多用户系统，见 security.md。
+- 前端：`api()` 在 401 设置 `error.status`；`refreshMeta`/`refreshRuns` 捕获 401 → `state.authRequired=true`；`renderAuthGate()` 显示登录卡（password input、aria-describedby、role=alert 错误、自动重新加载成功后继续原页面）；系统页显示访问保护状态与退出按钮；`MULTIJ_ACCESS_TOKEN` 不写入前端或 meta。
+- 响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 全局；`/api/*` 默认 `Cache-Control: no-store`（SSE 自行覆盖为 no-cache/no-transform）。`/api/ready` 做 DB 探测并返回 200/503、provider/model/api_key_configured/version。
+- 认证开启时 CLI（`run`/`dashboard` 本机）不受影响（它直接用 DB/Service 而非 HTTP）；浏览器控制台与 API 调用方需要令牌。
+
+### 13.7 v2 API 摘要（新增）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/ready` | DB 可用性/版本/provider 的就绪探针（503=degraded，仍返回 JSON） |
+| POST | `/api/runs/{id}/cancel` | 请求取消；run 不存在 404；非 queued/running 冲突 409（ServiceError 映射） |
+| POST | `/api/runs/{id}/resume` | 可选 JSON `note`；从最早未完成阶段恢复 |
+| GET | `/api/runs/{id}/events/stream?after=N` | SSE 实时事件流（终态结束；404 先验） |
+| GET | `/api/runs/{id}/export` | zip 下载，`Content-Disposition: attachment; filename="<id>-delivery.zip"` |
+| GET | `/api/auth/status` | 是否开启访问令牌及当前是否已认证 |
+| POST | `/api/auth/login` / `logout` | 登录（写 Cookie）/退出（清 Cookie） |
+
+### 13.8 领域通用化与提示词
+
+- 平台契约固定：FastAPI app/main.py（create_app + 模块级 app + DESKFLOW_DB + /api/health）、纯原生静态三件套、pytest/`run_tests`、`deploy_local`。业务由该次 `requirements.json` / `backlog.json` / `contracts.md` 决定。
+- frontend/backend/qa/devops 提示词移除了 DeskFlow 特定端点/实体/DOM 标记硬编码：前端按 contracts 实现并保留平台可测试标记（`#app`、`#main-content`、`#toast-region`、`[data-nav]` 等，contracts 更具体时以 contracts 为准）；后端实现契约中的实体与 API；QA 测试按该项目的 AC/端点编写（16–30 个高价值用例、三文件结构仍为平台 QA 契约）；DevOps smoke 只固定 health/首页/OpenAPI，业务只读 GET 按该项目 OpenAPI 选 1–2 个。
+- backend 可在 `app/` 下按需拆分业务模块（真实运行中出现了 core/services/filters/schemas/queries 等拆分）；`app/static/` 仍属于前端、不得覆盖。
+- 提示词加入精炼与成本控制要求（文档篇幅、避免重复读大文件）；仍需真实模型遵守，属于软约束而非门禁。
+- **部署冒烟去业务化**：真实鉴权应用暴露了 `DeploymentManager._run_smoke_checks` 仍把 v1 DeskFlow 的 `/api/tickets`（匿名 200 数组）与 `/api/stats` 当作必需检查的问题；鉴权应用返回 401 被误判 unhealthy 并触发错误返工。v2 最终实现：`health`（启动轮询）、`homepage`、`openapi` 与任何非 optional 检查是必需项；`tickets_api`、`stats_api` 标记 `optional:true`，通过时不阻塞，失败只留证据不导致 unhealthy。`_gate_devops` 只要求非 optional 检查全部通过且至少 2 项；Demo/集成测试的 5 项仍全过（因业务接口兼容）。新增两个根测试覆盖。
+
+### 13.9 数据库迁移与测试
+
+- 迁移为幂等加法：检查 `PRAGMA table_info(runs)`，缺则 `ALTER TABLE ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0`、`worker_pid INTEGER`。v1 数据库启动即完成；已有运行、产物与事件不删除/不重写。
+- 新增测试文件 `tests/test_v2_features.py`（15 项）：导出 zip 与敏感排除、ready/安全头、取消 API、SSE 重放/终止、可选访问令牌 Cookie/Bearer/退出、协作式取消、worker_pid 归属恢复、旧库迁移、Token 预算硬停止、成功写入轮次剪枝/失败保留/整轮丢弃（防回归真实事故）、`_content_arg` 提示、后端门禁 APIRouter 风格、OpenAI payload/reasoning/Retry-After、旧业务冒烟探针可选/不阻塞、devops 门禁忽略 optional 失败。`tests/test_live_gateway.py` 为显式 `MULTIJ_LIVE_TEST=1` 才运行的真实模型工具调用冒烟（默认 skip，不消耗 Token）。`tests/test_service_api_e2e.py` 增加恢复说明 `run_resume_note` 断言；`tests/test_gates_and_web.py` 更新版本断言。根项目最终实测 42 collected：41 passed、1 skipped。
+- 完整数字随最终运行在 README / CHANGELOG 中同步；此处避免复制会过期的总数。

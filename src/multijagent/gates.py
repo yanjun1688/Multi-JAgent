@@ -375,18 +375,37 @@ def _gate_backend(g: _Gate) -> None:
             syntax_detail = f"{name} 语法错误：第 {exc.lineno} 行 {exc.msg}"
             break
     g.check("python_syntax", "Python 源码语法合法", syntax_ok, syntax_detail)
-    entry_ok = (
-        len(main.strip()) >= 400
-        and "create_app" in main
-        and "/api/health" in main
-        and "FastAPI" in main
-        and ("DESKFLOW_DB" in main or "DESKFLOW_DB" in (requirements_text or ""))
+    # Accept both direct decorators and the common APIRouter(prefix="/api") +
+    # @router.get("/health") composition. The QA stage verifies the live route
+    # through HTTP; this gate is a fast structural pre-check, not a rigid string
+    # equality test against one preferred FastAPI style.
+    health_route_present = (
+        "/api/health" in main
+        or (
+            "health" in main
+            and "/api" in main
+            and ("APIRouter" in main or "prefix" in main)
+        )
     )
+    missing_parts: list[str] = []
+    if len(main.strip()) < 400:
+        missing_parts.append("main.py 内容过短")
+    if "create_app" not in main:
+        missing_parts.append("缺少 create_app")
+    if "FastAPI" not in main:
+        missing_parts.append("缺少 FastAPI")
+    if not health_route_present:
+        missing_parts.append("缺少 /api/health（直接路径或 APIRouter /api + /health）")
+    if "DESKFLOW_DB" not in main and "DESKFLOW_DB" not in (requirements_text or ""):
+        missing_parts.append("缺少 DESKFLOW_DB")
+    entry_ok = not missing_parts
     g.check(
         "asgi_contract",
         "FastAPI 入口与健康检查契约",
         entry_ok,
-        "发现 create_app、FastAPI、/api/health 与 DESKFLOW_DB" if entry_ok else "app/main.py 未满足 ASGI 工厂/健康检查/数据库环境变量契约",
+        "发现 create_app、FastAPI、/api/health 与 DESKFLOW_DB"
+        if entry_ok
+        else "app/main.py 未满足契约：" + "；".join(missing_parts),
     )
     reqs = requirements_text or ""
     deps_ok = "fastapi" in reqs.lower() and "uvicorn" in reqs.lower()
@@ -462,7 +481,16 @@ def _gate_devops(g: _Gate) -> None:
         g.check("deployment_healthy", "本地部署健康且冒烟通过", False, "缺少 deployment.json")
         return
     checks = deployment.get("checks")
-    checks_ok = isinstance(checks, list) and len(checks) >= 2 and all(isinstance(item, dict) and item.get("passed") for item in checks)
+    required_checks = (
+        [item for item in checks if isinstance(item, dict) and not item.get("optional")]
+        if isinstance(checks, list)
+        else []
+    )
+    checks_ok = (
+        isinstance(checks, list)
+        and len(required_checks) >= 2
+        and all(item.get("passed") for item in required_checks)
+    )
     healthy = deployment.get("status") == "healthy" and bool(deployment.get("url")) and checks_ok
     g.check(
         "deployment_healthy",

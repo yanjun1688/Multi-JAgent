@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "multi-jagent"
-version = "1.0.0"
+version = "2.0.0"
 description = "Auditable multi-agent delivery orchestration for the software lifecycle."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -34,6 +34,9 @@ dev = [
   "pytest>=8.0,<10.0",
   "pytest-cov>=5.0,<8.0",
   "ruff>=0.6,<1.0",
+]
+browser = [
+  "playwright>=1.50,<2.0",
 ]
 
 [project.scripts]
@@ -68,6 +71,7 @@ testpaths = ["tests"]
 addopts = "-q --strict-markers"
 markers = [
   "integration: runs the full local delivery pipeline and starts a real process",
+  "live: calls a real configured LLM gateway; opt in with MULTIJ_LIVE_TEST=1",
 ]
 
 [tool.coverage.run]

@@ -8,6 +8,7 @@
     completed: { label: '已完成', tone: 'lime' },
     failed: { label: '失败', tone: 'coral' },
     interrupted: { label: '已中断', tone: 'amber' },
+    cancelled: { label: '已取消', tone: 'amber' },
   };
 
   const STAGE_STATUS = {
@@ -16,6 +17,7 @@
     completed: { label: '已通过', tone: 'green' },
     failed: { label: '未通过', tone: 'coral' },
     interrupted: { label: '已中断', tone: 'amber' },
+    cancelled: { label: '已取消', tone: 'amber' },
     blocked: { label: '阻塞', tone: 'coral' },
   };
 
@@ -35,6 +37,9 @@
     run_started: '启动',
     run_resumed: '恢复',
     run_resume_queued: '恢复排队',
+    run_cancel_requested: '取消请求',
+    run_cancelled: '已取消',
+    context_compacted: '上下文压缩',
     stage_started: '阶段开始',
     tool_call: '工具',
     stage_completed: '门禁通过',
@@ -85,6 +90,8 @@
   const state = {
     meta: null,
     metaError: null,
+    authRequired: false,
+    authError: null,
     runs: [],
     runsLoaded: false,
     runsError: null,
@@ -106,6 +113,9 @@
     artifact: { open: false, loading: false, record: null, error: null, mode: 'source' },
     showToolEvents: false,
     polling: false,
+    eventSource: null,
+    streamRunId: null,
+    eventRefreshTimer: null,
     toastTimer: null,
     lastFocus: null,
   };
@@ -146,7 +156,9 @@
       let message = response.status >= 500 ? '服务暂时不可用，请稍后重试' : '请求未能完成';
       if (payload && typeof payload.detail === 'string') message = payload.detail;
       else if (payload && Array.isArray(payload.detail)) message = '提交的内容未通过校验，请检查填写内容';
-      throw new Error(message);
+      const failure = new Error(message);
+      failure.status = response.status;
+      throw failure;
     }
     return payload;
   }
@@ -281,6 +293,7 @@
 
   function onRouteChange() {
     const next = parseRoute();
+    closeRunEventStream();
     state.route = next;
     window.scrollTo(0, 0);
     state.currentRun = null;
@@ -323,7 +336,10 @@
       const meta = await api('/api/meta');
       state.meta = meta;
       state.metaError = null;
+      state.authRequired = false;
+      state.authError = null;
     } catch (error) {
+      if (error.status === 401) state.authRequired = true;
       if (!silent) state.metaError = error.message;
       if (silent) state.metaError = error.message;
     }
@@ -337,6 +353,7 @@
       state.runsLoaded = true;
       state.runsError = null;
     } catch (error) {
+      if (error.status === 401) state.authRequired = true;
       state.runsError = error.message;
       if (!silent) state.runsLoaded = true;
     }
@@ -349,7 +366,7 @@
   function autoSelectStage(run) {
     if (!run) return null;
     const stages = run.stages || [];
-    const running = stages.find((stage) => stage.status === 'running' || stage.status === 'interrupted');
+    const running = stages.find((stage) => ['running', 'interrupted', 'cancelled'].includes(stage.status));
     if (running) return running.stage_id;
     const failed = stages.find((stage) => stage.status === 'failed' || stage.status === 'blocked');
     if (failed) return failed.stage_id;
@@ -368,6 +385,7 @@
       state.currentRun = run;
       state.runError = null;
       state.deployment = null;
+      syncRunEventStream(runId, run);
       if (!state.selectedStageManual || !run.stages?.some((stage) => stage.stage_id === state.selectedStageId)) {
         state.selectedStageId = autoSelectStage(run);
       }
@@ -406,6 +424,58 @@
       if (state.currentRun?.id === run.id) state.deployment = { status: 'unavailable', error: error.message };
     } finally {
       state.deploymentLoading = false;
+    }
+  }
+
+  function closeRunEventStream(clearRefresh = true) {
+    if (state.eventSource) {
+      try {
+        state.eventSource.close();
+      } catch (error) {
+        // already closed
+      }
+      state.eventSource = null;
+    }
+    state.streamRunId = null;
+    if (clearRefresh && state.eventRefreshTimer) {
+      window.clearTimeout(state.eventRefreshTimer);
+      state.eventRefreshTimer = null;
+    }
+  }
+
+  function scheduleStreamRefresh(runId) {
+    if (state.eventRefreshTimer) return;
+    state.eventRefreshTimer = window.setTimeout(async () => {
+      state.eventRefreshTimer = null;
+      if (state.route.view !== 'run' || state.route.runId !== runId || state.createOpen) return;
+      await loadRun(runId);
+      await refreshRuns({ silent: true });
+      if (state.route.view === 'run' && state.route.runId === runId) renderChrome();
+    }, 180);
+  }
+
+  function syncRunEventStream(runId, run) {
+    if (state.route.view !== 'run' || !isActive(run) || typeof EventSource === 'undefined') {
+      closeRunEventStream();
+      return;
+    }
+    if (state.eventSource && state.streamRunId === runId) return;
+    closeRunEventStream();
+    try {
+      const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events/stream?after=0`);
+      state.eventSource = source;
+      state.streamRunId = runId;
+      source.onmessage = () => scheduleStreamRefresh(runId);
+      source.addEventListener('stream_end', () => {
+        closeRunEventStream(false);
+        scheduleStreamRefresh(runId);
+      });
+      source.onerror = () => {
+        // EventSource reconnects automatically; polling remains the fallback.
+      };
+    } catch (error) {
+      state.eventSource = null;
+      state.streamRunId = null;
     }
   }
 
@@ -468,7 +538,7 @@
         <div class="side-spacer"></div>
         <div class="side-provider" id="side-provider"></div>
         <div class="side-foot">
-          <span>Multi-JAgent <b>v1.0</b></span>
+          <span>Multi-JAgent <b id="side-version">v2.0</b></span>
           <a href="/api/docs" target="_blank" rel="noopener">API Docs ${icon('arrow-up-right', 12)}</a>
         </div>
       </aside>
@@ -507,6 +577,8 @@
         <a href="#/system">引擎与连接配置 ${icon('arrow-right', 13)}</a>`;
     }
     const crumb = document.getElementById('topbar-crumb');
+    const version = document.getElementById('side-version');
+    if (version) version.textContent = `v${state.meta?.version || '2.0'}`;
     if (crumb) {
       crumb.textContent = state.route.view === 'run' ? (state.currentRun?.title || '运行详情') : state.route.view === 'runs' ? '交付运行' : state.route.view === 'agents' ? '角色矩阵' : state.route.view === 'system' ? '系统配置' : '总览';
     }
@@ -524,6 +596,10 @@
   function renderMain() {
     const main = document.getElementById('main-content');
     if (!main) return;
+    if (state.authRequired) {
+      main.innerHTML = renderAuthGate();
+      return;
+    }
     if (!state.meta) {
       main.innerHTML = state.metaError ? renderFatalError(state.metaError) : renderLoadingPage();
       return;
@@ -555,6 +631,25 @@
       </section>`;
   }
 
+  function renderAuthGate() {
+    return `
+      <section class="auth-gate">
+        <div class="auth-card">
+          <span class="auth-mark">${icon('lock', 26)}</span>
+          <p class="eyebrow">ACCESS CONTROL</p>
+          <h1>这个控制台受访问令牌保护<span class="heading-dot">.</span></h1>
+          <p class="auth-copy">请输入 <code>MULTIJ_ACCESS_TOKEN</code> 以查看交付运行、证据产物与部署实例。登录会在当前浏览器写入一个 HttpOnly、SameSite=Strict 的会话 Cookie，不会进入运行记录或审计日志。</p>
+          <form id="auth-form" class="auth-form" novalidate>
+            <label for="auth-token">访问令牌</label>
+            <input id="auth-token" name="token" type="password" autocomplete="current-password" placeholder="输入控制台访问令牌" maxlength="1024" aria-describedby="auth-error" />
+            <p class="field-error" id="auth-error" role="alert">${escapeHtml(state.authError || '')}</p>
+            <button class="btn btn-primary btn-block" type="submit" id="auth-submit">${icon('arrow-right', 16)} 进入交付指挥台</button>
+          </form>
+          <p class="auth-foot">${icon('shield', 13)} 令牌由服务端环境变量配置，本页面不会回显或保存到数据库。</p>
+        </div>
+      </section>`;
+  }
+
   // ---------------------------------------------------------------------- overview
   function deriveStageStatuses(run) {
     if (run.stages?.length) return run.stages.map((stage) => stage.status);
@@ -564,6 +659,7 @@
       else if (run.status === 'completed') statuses.push('completed');
       else if (index === (run.completed_stages || 0) && run.status === 'failed') statuses.push('failed');
       else if (index === (run.completed_stages || 0) && run.status === 'interrupted') statuses.push('interrupted');
+      else if (index === (run.completed_stages || 0) && run.status === 'cancelled') statuses.push('cancelled');
       else if (index === (run.completed_stages || 0) && run.status === 'running') statuses.push('running');
       else statuses.push('pending');
     }
@@ -755,7 +851,7 @@
       { icon: 'shield', title: '独立门禁', text: '通过与否由产物、语法、JUnit 与部署记录决定，不采信模型自述。' },
       { icon: 'refresh', title: '有界返工', text: '测试失败按责任阶段退回并作废下游，预算耗尽就如实失败。' },
       { icon: 'terminal', title: '真实执行', text: 'pytest 在隔离数据库子进程中运行，运维实例真实启动并接受健康冒烟。' },
-      { icon: 'database', title: '全程留痕', text: '产物版本、阶段尝试、工具调用与事件写入 SQLite，可回看可恢复。' },
+      { icon: 'database', title: '全程留痕', text: '产物版本、阶段尝试、工具调用与事件写入 SQLite；可取消、恢复并导出交付包。' },
     ];
     return `
       <section class="panel assurance-panel">
@@ -774,7 +870,40 @@
     { key: 'all', label: '全部' },
     { key: 'active', label: '进行中' },
     { key: 'completed', label: '已完成' },
-    { key: 'failed', label: '失败 / 中断' },
+    { key: 'failed', label: '失败 / 中断 / 取消' },
+  ];
+
+  const STARTER_BRIEFS = [
+    {
+      id: 'okr',
+      label: '团队 OKR 看板',
+      brief: {
+        title: '团队 OKR 跟踪看板',
+        description: '为 20–50 人的产品团队做一个轻量的 OKR 跟踪看板：按季度维护目标与关键结果，给关键结果录入进度和信心指数，按负责人筛选，在总览里看到整体健康度。界面清爽、重点突出，数据保存在本机。',
+        target_users: ['团队负责人', '团队成员'],
+        constraints: ['数据本地持久化', '无需外部账号或第三方服务', '桌面端优先并适配手机'],
+      },
+    },
+    {
+      id: 'visits',
+      label: '客户拜访跟进',
+      brief: {
+        title: '客户拜访记录与跟进台',
+        description: '为销售团队做一个客户拜访记录与跟进工具：录入客户、拜访纪要和下一步行动，支持按负责人和跟进状态筛选，在首页看到本周待跟进事项与逾期提醒，所有数据本地保存。',
+        target_users: ['销售代表', '销售经理'],
+        constraints: ['数据本地保存', '不接入 CRM 或外部消息服务', '核心操作在三次点击内完成'],
+      },
+    },
+    {
+      id: 'events',
+      label: '内部活动报名',
+      brief: {
+        title: '内部活动报名与签到',
+        description: '为行政团队做一个内部活动报名系统：发布活动（时间、地点、名额、简介），员工填写姓名和部门报名，支持取消报名；组织者可以查看报名名单、剩余名额并标记已签到。数据本地持久化，界面温暖专业。',
+        target_users: ['行政组织者', '企业员工'],
+        constraints: ['不需要真实邮件或短信通知', '数据本地保存', '支持手机浏览器'],
+      },
+    },
   ];
 
   function runFilterGroup(status) {
@@ -896,11 +1025,20 @@
     if (run.status === 'failed' || run.status === 'interrupted') {
       actions.push(`<button class="btn btn-primary" type="button" data-action="resume-run" data-run-id="${escapeHtml(run.id)}">${icon('refresh', 16)} 恢复运行</button>`);
     }
+    if (run.status === 'cancelled') {
+      actions.push(`<button class="btn btn-primary" type="button" data-action="resume-run" data-run-id="${escapeHtml(run.id)}">${icon('refresh', 16)} 继续运行</button>`);
+    }
     if (!isActive(run)) {
       actions.push(`<button class="btn btn-secondary" type="button" data-action="rerun-run" data-run-id="${escapeHtml(run.id)}">${icon('refresh', 15)} 再次运行</button>`);
+      actions.push(`<a class="btn btn-ghost btn-small" href="/api/runs/${encodeURIComponent(run.id)}/export" download>${icon('download', 15)} 导出交付包</a>`);
     }
     if (isActive(run)) {
-      actions.push(`<span class="live-badge"><span class="pulse-dot"></span>${escapeHtml(run.status === 'queued' ? '排队中，即将开始' : '正在执行')} · 自动刷新</span>`);
+      if (run.cancel_requested) {
+        actions.push(`<span class="live-badge cancelling"><span class="spinner"></span>正在安全取消…</span>`);
+      } else {
+        actions.push(`<button class="btn btn-secondary btn-small" type="button" data-action="cancel-run" data-run-id="${escapeHtml(run.id)}">${icon('x', 14)} 取消运行</button>`);
+        actions.push(`<span class="live-badge"><span class="pulse-dot"></span>${escapeHtml(run.status === 'queued' ? '排队中，即将开始' : '正在执行')} · 自动刷新</span>`);
+      }
     }
     return `
       <section class="run-heading">
@@ -1013,7 +1151,13 @@
     const deployment = state.deployment;
     let body = '';
     if (run.status !== 'completed') {
-      body = `<div class="deploy-waiting"><span class="deploy-signal"></span><div><strong>${run.status === 'failed' ? '部署尚未发生' : isActive(run) ? '等待运维阶段' : '尚未部署'}</strong><p>${run.status === 'failed' ? '上游失败后，编排器不会伪造部署记录。恢复并完成后才会生成实例。' : '当测试门禁通过后，运维角色会启动真实 uvicorn 并完成健康冒烟。'}</p></div></div>`;
+      const failedCopy = run.status === 'failed'
+        ? '上游失败后，编排器不会伪造部署记录。恢复并完成后才会生成实例。'
+        : run.status === 'cancelled'
+          ? '运行已被用户取消；如之前有托管的实例，平台已停止它。继续运行并完成运维阶段后会重新部署。'
+          : '当测试门禁通过后，运维角色会启动真实 uvicorn 并完成健康冒烟。';
+      const deployTitle = run.status === 'failed' ? '部署尚未发生' : run.status === 'cancelled' ? '已取消，未部署' : isActive(run) ? '等待运维阶段' : '尚未部署';
+      body = `<div class="deploy-waiting"><span class="deploy-signal"></span><div><strong>${deployTitle}</strong><p>${failedCopy}</p></div></div>`;
     } else if (state.deploymentLoading) {
       body = `<div class="deploy-loading"><span class="skeleton skeleton-line short"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line short"></span></div>`;
     } else if (deployment && deployment.status === 'healthy') {
@@ -1136,21 +1280,26 @@
               ${isDemo ? '' : `<div><dt>Base URL</dt><dd><code>${escapeHtml(settings.base_url || '—')}</code></dd></div>`}
               <div><dt>API Key</dt><dd>${isDemo ? '不需要' : settings.api_key_configured ? '<span class="ok-text">已配置（不展示）</span>' : '<span class="warn-text">未配置</span>'}</dd></div>
               <div><dt>Temperature</dt><dd><code>${escapeHtml(settings.temperature)}</code></dd></div>
+              <div><dt>Max output tokens</dt><dd><code>${escapeHtml(settings.max_output_tokens)}</code></dd></div>
+              <div><dt>历史压缩预算</dt><dd><code>${escapeHtml(formatNumber(settings.history_char_budget))} 字符</code></dd></div>
+              <div><dt>运行 Token 预算</dt><dd><code>${escapeHtml(formatNumber(settings.max_total_tokens))}</code></dd></div>
               <div><dt>最大工具轮次</dt><dd><code>${escapeHtml(settings.max_turns)}</code></dd></div>
               <div><dt>返工预算</dt><dd><code>${escapeHtml(settings.max_rework_cycles)} 轮</code></dd></div>
               <div><dt>部署目标</dt><dd><code>${escapeHtml(settings.deploy_host)}:${escapeHtml(settings.deploy_port)}</code></dd></div>
+              <div><dt>访问保护</dt><dd>${settings.auth_required ? '<span class="ok-text">已启用令牌保护</span>' : '未启用（仅建议回环监听）'}</dd></div>
             </dl>
-            ${isDemo ? '' : `<div class="env-note"><span class="agent-block-label">当前模型配置来自环境变量</span><pre class="env-block">MULTIJ_PROVIDER=openai
-MULTIJ_BASE_URL=${escapeHtml(settings.base_url || 'https://api.deepseek.com/v1')}
-MULTIJ_MODEL=${escapeHtml(settings.model)}
-MULTIJ_API_KEY=••••••••••••••••</pre></div>`}
+            ${isDemo ? '' : `<div class="env-note"><span class="agent-block-label">当前模型配置来自环境变量（LLM_* 优先）</span><pre class="env-block">MULTIJ_PROVIDER=openai
+LLM_BASE_URL=${escapeHtml(settings.base_url || 'https://api.deepseek.com')}
+LLM_MODEL_NAME=${escapeHtml(settings.model)}
+LLM_API_KEY=••••••••••••••••</pre></div>`}
             <div class="switch-guide">
               <div class="switch-guide-head"><span class="agent-block-label">${isDemo ? '切换到真实 LLM' : '切换或轮换凭据'}</span><span class="hint-chip">重启后生效</span></div>
               <ol>
-                <li>复制 <code>.env.example</code> 为 <code>.env</code>，设置 <code>MULTIJ_PROVIDER=openai</code> 与兼容的 <code>MULTIJ_BASE_URL</code>、<code>MULTIJ_MODEL</code>、<code>MULTIJ_API_KEY</code>。</li>
+                <li>复制 <code>.env.example</code> 为 <code>.env</code>，设置 <code>MULTIJ_PROVIDER=openai</code> 与兼容的 <code>LLM_BASE_URL</code>、<code>LLM_MODEL_NAME</code>、<code>LLM_API_KEY</code>（也支持 <code>MULTIJ_*</code> 旧别名）。</li>
                 <li>停止当前控制台（Ctrl+C），再执行 <code>multijagent dashboard</code>。已完成的运行与产物不会丢失。</li>
                 <li>回到总览点击「发起新交付」，填写任意需求。演示场景只有 Demo Provider 可以运行。</li>
               </ol>
+              ${settings.auth_required ? `<button class="btn btn-ghost btn-small" type="button" data-action="logout" style="margin-top:10px">${icon('lock', 14)} 退出访问令牌会话</button>` : ''}
             </div>
           </section>
           <section class="panel architecture-panel">
@@ -1233,6 +1382,12 @@ MULTIJ_API_KEY=••••••••••••••••</pre></div>`}
         </div>`;
     } else {
       formBody = `
+        <div class="starter-block">
+          <span class="agent-block-label">从模板开始（可继续编辑）</span>
+          <div class="starter-row">
+            ${STARTER_BRIEFS.map((item) => `<button class="starter-chip" type="button" data-action="apply-starter" data-starter-id="${escapeHtml(item.id)}">${icon('sparkles', 13)} ${escapeHtml(item.label)}</button>`).join('')}
+          </div>
+        </div>
         <div class="field">
           <label for="create-title">需求标题 <span class="required">*</span></label>
           <input id="create-title" name="title" type="text" maxlength="120" autocomplete="off" placeholder="例如：团队 OKR 跟踪看板" value="${escapeHtml(draft.title)}" aria-invalid="${errors.title ? 'true' : 'false'}" />
@@ -1588,6 +1743,36 @@ MULTIJ_API_KEY=••••••••••••••••</pre></div>`}
     }
   }
 
+  async function submitAuth() {
+    const input = document.getElementById('auth-token');
+    const errorElement = document.getElementById('auth-error');
+    const button = document.getElementById('auth-submit');
+    const token = String(input?.value || '').trim();
+    if (!token) {
+      state.authError = '请输入访问令牌';
+      if (errorElement) errorElement.textContent = state.authError;
+      input?.focus();
+      return;
+    }
+    if (button) {
+      button.disabled = true;
+      button.innerHTML = '<span class="spinner"></span> 正在验证…';
+    }
+    try {
+      await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ token }) });
+      window.location.reload();
+    } catch (error) {
+      state.authError = error.message;
+      if (errorElement) errorElement.textContent = error.message;
+      if (button) {
+        button.disabled = false;
+        button.innerHTML = `${icon('arrow-right', 16)} 进入交付指挥台`;
+      }
+      input?.focus();
+      input?.select();
+    }
+  }
+
   async function resumeRun(runId) {
     try {
       const run = await api(`/api/runs/${encodeURIComponent(runId)}/resume`, { method: 'POST' });
@@ -1599,6 +1784,18 @@ MULTIJ_API_KEY=••••••••••••••••</pre></div>`}
       showToast('已排队恢复，从最早的未完成阶段继续');
     } catch (error) {
       showToast(`恢复失败：${error.message}`, 'error');
+    }
+  }
+
+  async function cancelRun(runId) {
+    try {
+      const run = await api(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
+      if (state.currentRun?.id === runId) state.currentRun = run;
+      await refreshRuns({ silent: true });
+      renderApp();
+      showToast(run.status === 'cancelled' ? '运行已取消' : '取消请求已发送，将在当前步骤结束后安全停止');
+    } catch (error) {
+      showToast(`取消失败：${error.message}`, 'error');
     }
   }
 
@@ -1725,6 +1922,25 @@ MULTIJ_API_KEY=••••••••••••••••</pre></div>`}
       renderMain();
     } else if (action === 'resume-run') {
       resumeRun(target.dataset.runId || state.currentRun?.id);
+    } else if (action === 'cancel-run') {
+      cancelRun(target.dataset.runId || state.currentRun?.id);
+    } else if (action === 'logout') {
+      try {
+        await api('/api/auth/logout', { method: 'POST' });
+      } catch (error) {
+        // ignore and reload; server-side cookie will be rechecked
+      }
+      window.location.hash = '#/overview';
+      window.location.reload();
+    } else if (action === 'apply-starter') {
+      const starter = STARTER_BRIEFS.find((item) => item.id === target.dataset.starterId);
+      if (starter) {
+        state.createDraft = newDraftFromBrief(starter.brief);
+        state.createErrors = {};
+        state.createError = null;
+        renderOverlays();
+        window.requestAnimationFrame(() => document.getElementById('create-title')?.focus());
+      }
     } else if (action === 'rerun-run') {
       if (state.currentRun) openCreateModal(state.currentRun.brief);
     } else if (action === 'retry-run') {
@@ -1775,6 +1991,9 @@ MULTIJ_API_KEY=••••••••••••••••</pre></div>`}
     if (form.id === 'create-run-form') {
       event.preventDefault();
       submitCreate();
+    } else if (form.id === 'auth-form') {
+      event.preventDefault();
+      submitAuth();
     }
   }
 

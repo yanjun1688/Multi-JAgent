@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run pytest
+        run: python -m pytest tests -q
+
+  container:
+    name: 构建镜像 + 容器健康冒烟
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python (for smoke test)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install smoke test dependency
+        run: python -m pip install "httpx>=0.27,<1.0"
+
+      - name: Build image
+        run: docker build -t deskflow:ci .
+
+      - name: Start container
+        run: |
+          docker run -d --name deskflow-ci \
+            -p 8765:8000 \
+            -e DESKFLOW_DB=/data/deskflow.db \
+            -v deskflow-ci-data:/data \
+            deskflow:ci
+
+      - name: Wait for /api/health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/api/health | grep -q '"status":"ok"'; then
+              echo "容器健康：/api/health 返回 status=ok"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "容器 60 秒内未通过健康检查，输出日志："
+          docker logs deskflow-ci || true
+          exit 1
+
+      - name: Run smoke test
+        run: python deploy/smoke_test.py --base-url http://127.0.0.1:8765
+
+      - name: Verify docker healthcheck state
+        run: docker inspect --format '{{.State.Health.Status}}' deskflow-ci
+
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs deskflow-ci || true
+
+      - name: Cleanup
+        if: always()
+        run: docker rm -f deskflow-ci || true

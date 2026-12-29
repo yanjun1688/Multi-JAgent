@@ -1,0 +1,367 @@
+{
+  "version": 2,
+  "generated_at": "2026-12-29T16:25:20Z",
+  "started_at": "2026-12-29T16:24:50Z",
+  "command": "python -m pytest tests -q",
+  "exit_code": 1,
+  "timed_out": false,
+  "duration_seconds": 30.08,
+  "ok": false,
+  "total": 50,
+  "passed": 38,
+  "failed": 12,
+  "errors": 0,
+  "skipped": 0,
+  "cases": [
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_001_submit_ticket_appears_in_my_tickets_and_workbench",
+      "status": "passed",
+      "duration": 0.735,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_002_invalid_submit_returns_400_field_level_errors",
+      "status": "passed",
+      "duration": 0.511,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_003_ac_004_ac_005_my_tickets_scope_search_and_empty_state",
+      "status": "passed",
+      "duration": 0.767,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_006_detail_is_shared_source_of_truth",
+      "status": "passed",
+      "duration": 0.504,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_007_other_employee_gets_403_without_any_content_leak",
+      "status": "passed",
+      "duration": 0.671,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_008_workbench_defaults_and_filters",
+      "status": "passed",
+      "duration": 0.746,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_009_claim_sets_assignee_and_second_claim_conflicts_409",
+      "status": "passed",
+      "duration": 0.748,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_010_priority_and_assign_change_is_audited_and_filterable",
+      "status": "passed",
+      "duration": 0.915,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_011_comment_appended_and_blank_rejected",
+      "status": "failed",
+      "duration": 0.731,
+      "message": "AssertionError: assert (False or 2 >= 3)\n +  where False = any(<generator object test_ac_011_comment_appended_and_blank_rejected.<locals>.<genexpr> at 0x0000011986106E30>)\n +  and   2 = len([{'id': 1, 'ticket_id': 1, 'action': 'created', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}, {'id': 2, 'ticket_id': 1, 'action': 'commented', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}])"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_012_internal_note_never_reaches_employee_responses",
+      "status": "passed",
+      "duration": 0.663,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_013_resolve_requires_note_of_five_chars",
+      "status": "passed",
+      "duration": 0.737,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_014_close_readonly_and_reopen_returns_to_queue",
+      "status": "passed",
+      "duration": 0.933,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_015_overview_reports_queue_and_sla_metrics",
+      "status": "passed",
+      "duration": 0.95,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_016_metric_values_match_drill_down_list_totals",
+      "status": "passed",
+      "duration": 1.343,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_017_demo_accounts_login_and_session_guard",
+      "status": "failed",
+      "duration": 0.498,
+      "message": "assert 400 == 401\n +  where 400 = <Response [400 Bad Request]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_018_role_boundaries_enforced_server_side",
+      "status": "passed",
+      "duration": 0.835,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data",
+      "status": "failed",
+      "duration": 0.838,
+      "message": "AssertionError: 无法从响应中解析用户列表，实际键：['error']"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_health_and_openapi_expose_contract_paths",
+      "status": "passed",
+      "duration": 0.482,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_unauthenticated_access_returns_401_with_error_body",
+      "status": "passed",
+      "duration": 0.488,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_login_demo_accounts_session_cookie_and_logout",
+      "status": "failed",
+      "duration": 0.532,
+      "message": "assert 400 == 401\n +  where 400 = <Response [400 Bad Request]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_passwords_are_hashed_and_never_echoed",
+      "status": "failed",
+      "duration": 0.004,
+      "message": "sqlite3.OperationalError: no such table: users"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_create_ticket_defaults_and_audit_event",
+      "status": "passed",
+      "duration": 0.643,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_create_ticket_field_validation_returns_400",
+      "status": "failed",
+      "duration": 0.644,
+      "message": "AssertionError: title 非法应返回 400，实际 201: {\"ticket\":{\"id\":1,\"code\":\"DF-000001\",\"title\":\"\",\"category\":\"硬件\",\"priority\":\"low\",\"status\":\"new\",\"requester\":{\"id\":1,\"display_name\":\"张敏\",\"role\":\"employee\"},\"requester_name\":\"张敏\",\"assignee\":null,\"assign\nassert 201 == 400\n +  where 201 = <Response [201 Created]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_list_defaults_pagination_and_page_size_clamp",
+      "status": "passed",
+      "duration": 1.035,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_list_filters_search_and_priority_sort",
+      "status": "passed",
+      "duration": 0.821,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_list_invalid_query_params_return_400_with_fields",
+      "status": "passed",
+      "duration": 0.543,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_employee_scope_is_forced_to_mine",
+      "status": "passed",
+      "duration": 0.761,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_ticket_detail_shape_and_list_item_projection",
+      "status": "passed",
+      "duration": 0.592,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_detail_forbidden_for_other_employee_without_leakage",
+      "status": "passed",
+      "duration": 0.766,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_claim_sets_state_and_conflict_keeps_assignee",
+      "status": "passed",
+      "duration": 0.773,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_priority_change_is_staff_only_and_recalculates_sla",
+      "status": "failed",
+      "duration": 0.633,
+      "message": "assert (500 == 400)\n +  where 500 = <Response [500 Internal Server Error]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_assign_validates_target_and_updates_workbench_filter",
+      "status": "passed",
+      "duration": 0.9,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_resolve_requires_in_progress_and_note_length",
+      "status": "passed",
+      "duration": 0.545,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_comment_validation_and_audit_history",
+      "status": "passed",
+      "duration": 0.33,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_internal_note_is_hidden_from_employee",
+      "status": "passed",
+      "duration": 0.518,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_close_and_reopen_are_requester_only",
+      "status": "passed",
+      "duration": 0.447,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_closed_ticket_is_read_only",
+      "status": "passed",
+      "duration": 0.522,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_ticket_title_empty",
+      "status": "failed",
+      "duration": 0.316,
+      "message": "AssertionError: PROBE ticket_empty -> 400 {\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"标题不能为空\",\"fields\":{\"title\":\"标题不能为空\"}}}"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_priority_invalid",
+      "status": "failed",
+      "duration": 0.366,
+      "message": "AssertionError: PROBE priority_invalid -> 400 {\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"请选择有效的优先级\",\"fields\":{\"priority\":\"请选择有效的优先级\"}}}"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_login_wrong_password",
+      "status": "failed",
+      "duration": 0.279,
+      "message": "AssertionError: PROBE login_wrong -> 400 {\"error\":{\"code\":\"INVALID_CREDENTIALS\",\"message\":\"用户名或密码不正确\",\"fields\":{\"username\":\"用户名或密码不正确\",\"password\":\"用户名或密码不正确\"}}}"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_comment_events",
+      "status": "failed",
+      "duration": 0.4,
+      "message": "AssertionError: PROBE comments -> first=201 second=201 events=[('created', '张敏'), ('commented', '张敏'), ('commented', '李伟')] comments=2"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_users_endpoint",
+      "status": "failed",
+      "duration": 0.394,
+      "message": "AssertionError: PROBE users -> anon=401 {\"error\":{\"code\":\"UNAUTHENTICATED\",\"message\":\"请先登录后再访问\",\"fields\":{}}} | emp=403 {\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"只有支持工程师或服务台负责人可以执行该操作\",\"fields\":{}}} | pw=deskflow123"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_home_shell_anchors_and_role_nav_defaults",
+      "status": "passed",
+      "duration": 0.286,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_static_assets_content_type_and_missing_asset_404",
+      "status": "passed",
+      "duration": 0.286,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_no_external_resources_or_cdn",
+      "status": "passed",
+      "duration": 0.002,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_app_js_escape_helpers_and_no_eval",
+      "status": "passed",
+      "duration": 0.002,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_dialog_a11y_semantics_and_closed_readonly_copy",
+      "status": "passed",
+      "duration": 0.001,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_styles_accessibility_and_responsive_tokens",
+      "status": "passed",
+      "duration": 0.001,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_status_and_priority_labels_are_text_not_color_only",
+      "status": "passed",
+      "duration": 0.001,
+      "message": ""
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_ui::test_frontend_endpoints_and_hash_routes_match_real_api",
+      "status": "passed",
+      "duration": 0.002,
+      "message": ""
+    }
+  ],
+  "failures": [
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_011_comment_appended_and_blank_rejected",
+      "message": "AssertionError: assert (False or 2 >= 3)\n +  where False = any(<generator object test_ac_011_comment_appended_and_blank_rejected.<locals>.<genexpr> at 0x0000011986106E30>)\n +  and   2 = len([{'id': 1, 'ticket_id': 1, 'action': 'created', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}, {'id': 2, 'ticket_id': 1, 'action': 'commented', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}])"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_017_demo_accounts_login_and_session_guard",
+      "message": "assert 400 == 401\n +  where 400 = <Response [400 Bad Request]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_acceptance::test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data",
+      "message": "AssertionError: 无法从响应中解析用户列表，实际键：['error']"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_login_demo_accounts_session_cookie_and_logout",
+      "message": "assert 400 == 401\n +  where 400 = <Response [400 Bad Request]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_passwords_are_hashed_and_never_echoed",
+      "message": "sqlite3.OperationalError: no such table: users"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_create_ticket_field_validation_returns_400",
+      "message": "AssertionError: title 非法应返回 400，实际 201: {\"ticket\":{\"id\":1,\"code\":\"DF-000001\",\"title\":\"\",\"category\":\"硬件\",\"priority\":\"low\",\"status\":\"new\",\"requester\":{\"id\":1,\"display_name\":\"张敏\",\"role\":\"employee\"},\"requester_name\":\"张敏\",\"assignee\":null,\"assign\nassert 201 == 400\n +  where 201 = <Response [201 Created]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_api::test_priority_change_is_staff_only_and_recalculates_sla",
+      "message": "assert (500 == 400)\n +  where 500 = <Response [500 Internal Server Error]>.status_code"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_ticket_title_empty",
+      "message": "AssertionError: PROBE ticket_empty -> 400 {\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"标题不能为空\",\"fields\":{\"title\":\"标题不能为空\"}}}"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_priority_invalid",
+      "message": "AssertionError: PROBE priority_invalid -> 400 {\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"请选择有效的优先级\",\"fields\":{\"priority\":\"请选择有效的优先级\"}}}"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_login_wrong_password",
+      "message": "AssertionError: PROBE login_wrong -> 400 {\"error\":{\"code\":\"INVALID_CREDENTIALS\",\"message\":\"用户名或密码不正确\",\"fields\":{\"username\":\"用户名或密码不正确\",\"password\":\"用户名或密码不正确\"}}}"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_comment_events",
+      "message": "AssertionError: PROBE comments -> first=201 second=201 events=[('created', '张敏'), ('commented', '张敏'), ('commented', '李伟')] comments=2"
+    },
+    {
+      "name": "runs.run-20261229-152613-3bb0d3.workspace.tests.test_probe_tmp::test_probe_users_endpoint",
+      "message": "AssertionError: PROBE users -> anon=401 {\"error\":{\"code\":\"UNAUTHENTICATED\",\"message\":\"请先登录后再访问\",\"fields\":{}}} | emp=403 {\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"只有支持工程师或服务台负责人可以执行该操作\",\"fields\":{}}} | pw=deskflow123"
+    }
+  ]
+}

@@ -23,6 +23,7 @@ def create_provider(settings: Settings) -> LLMProvider:
             model=settings.model,
             temperature=settings.temperature,
             timeout=settings.request_timeout,
+            max_tokens=settings.max_output_tokens,
         )
     raise ProviderError(f"不支持的 Provider: {settings.provider}")
 

@@ -1,0 +1,44 @@
+{
+  "status": "healthy",
+  "url": "http://127.0.0.1:8766",
+  "host": "127.0.0.1",
+  "port": 8766,
+  "pid": 28912,
+  "run_id": "run-20261229-152613-3bb0d3",
+  "started_at": "2026-12-29T16:49:46Z",
+  "checked_at": "2026-12-29T16:49:47Z",
+  "app_module": "app.main:app",
+  "command": "python -m uvicorn app.main:app --host 127.0.0.1 --port 8766",
+  "checks": [
+    {
+      "name": "health",
+      "passed": true,
+      "detail": "status=ok · service=unknown · version=1.0.0",
+      "latency_ms": 1049.5
+    },
+    {
+      "name": "homepage",
+      "passed": true,
+      "optional": false,
+      "detail": "HTTP 200 · text/html · 2459 bytes",
+      "latency_ms": 5.2
+    },
+    {
+      "name": "openapi",
+      "passed": true,
+      "optional": false,
+      "detail": "HTTP 200 · 17 paths",
+      "latency_ms": 13.3
+    },
+    {
+      "name": "tickets_api",
+      "passed": false,
+      "optional": true,
+      "detail": "HTTP 401 · 非数组",
+      "latency_ms": 5.5
+    }
+  ],
+  "error": null,
+  "log_path": "D:\\Project\\Multi-JAgent\\runs\\run-20261229-152613-3bb0d3\\runtime\\server.log",
+  "log_tail": ""
+}

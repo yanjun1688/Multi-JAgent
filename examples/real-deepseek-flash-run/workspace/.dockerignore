@@ -1,0 +1,56 @@
+# 版本控制与本地环境
+.git
+.gitignore
+.gitattributes
+.venv
+venv
+env
+.idea
+.vscode
+
+# Python 缓存与构建产物
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+build
+dist
+
+# 数据库与运行期数据（绝不进镜像）
+data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups
+
+# 测试与文档（镜像只需要 app/ 与 requirements.txt）
+tests
+*.md
+ui-design
+requirements
+product
+qa
+artifacts
+runs
+
+# 部署辅助物（容器内用 HEALTHCHECK，不需要这些脚本）
+deploy
+Dockerfile
+docker-compose.yml
+.github
+
+# 密钥、日志与临时文件
+.env
+.env.*
+*.pem
+*.key
+*.log
+logs
+tmp
+*.tmp

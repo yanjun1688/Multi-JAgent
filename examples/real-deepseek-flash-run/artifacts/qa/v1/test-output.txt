@@ -1,0 +1,356 @@
+........F..F....F..FF.F.......FF....F...F.F.F                            [100%]
+================================== FAILURES ===================================
+_______________ test_ac_011_comment_appended_and_blank_rejected _______________
+
+clients = <function clients.<locals>._make at 0x000002A12E34DDA0>
+
+    def test_ac_011_comment_appended_and_blank_rejected(clients):
+        emp, agent = clients(EMPLOYEE), clients(AGENT)
+        ticket = create_ticket(emp, title="评论流程验证")
+        code = ticket["code"]
+    
+        body = "我已经重启过电脑，问题仍然存在。"
+        created = emp.post(f"/api/tickets/{code}/comments", json={"body": body, "is_internal": False})
+        assert created.status_code in (200, 201), created.text[:300]
+    
+        comments = detail_of(emp, code)["comments"]
+        assert comments and comments[-1]["body"] == body, "评论应追加到列表末尾"
+        assert comments[-1]["author"]["display_name"] == "张敏"
+        assert comments[-1]["created_at"]
+        assert comments[-1]["is_internal"] is False
+    
+        blank = agent.post(f"/api/tickets/{code}/comments", json={"body": "   ", "is_internal": False})
+        assert blank.status_code == 400
+        assert "body" in blank.json()["error"]["fields"]
+    
+        overlong = agent.post(
+            f"/api/tickets/{code}/comments", json={"body": "长" * 2001, "is_internal": False}
+        )
+        assert overlong.status_code == 400
+        assert "body" in overlong.json()["error"]["fields"]
+    
+        events = detail_of(agent, code)["events"]
+        assert len(events) >= 2, "评论应写入活动历史"
+>       assert any(body in (e.get("note") or "") for e in events) or len(events) >= 3
+E       AssertionError: assert (False or 2 >= 3)
+E        +  where False = any(<generator object test_ac_011_comment_appended_and_blank_rejected.<locals>.<genexpr> at 0x000002A12E54ED40>)
+E        +  and   2 = len([{'id': 1, 'ticket_id': 1, 'action': 'created', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}, {'id': 2, 'ticket_id': 1, 'action': 'commented', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}])
+
+tests\test_acceptance.py:413: AssertionError
+___________ test_ac_014_close_readonly_and_reopen_returns_to_queue ____________
+
+clients = <function clients.<locals>._make at 0x000002A12E24DEE0>
+
+    def test_ac_014_close_readonly_and_reopen_returns_to_queue(clients):
+        emp, agent = clients(EMPLOYEE), clients(AGENT)
+        ticket = create_ticket(emp, title="闭环与重开验证")
+        code = ticket["code"]
+    
+        assert agent.post(f"/api/tickets/{code}/claim").status_code == 200
+        assert agent.post(
+            f"/api/tickets/{code}/resolve", json={"resolution_note": "已重置账号口令并确认可登录"}
+        ).status_code == 200
+    
+        # 只有提交人可以关闭
+        assert agent.post(f"/api/tickets/{code}/close").status_code == 403
+    
+        # 重开原因不足 5 字符被拒绝
+        short_reason = emp.post(f"/api/tickets/{code}/reopen", json={"reason": "没好"})
+        assert short_reason.status_code == 400
+        assert "reason" in short_reason.json()["error"]["fields"]
+    
+        reason = "刷新后仍无法登录报销系统，问题复现"
+        reopened = emp.post(f"/api/tickets/{code}/reopen", json={"reason": reason})
+        assert reopened.status_code == 200, reopened.text[:300]
+        after_reopen = ticket_of(reopened.json())
+        assert after_reopen["status"] == "in_progress"
+        assert after_reopen["resolved_at"] is None, "重开后应清空解决时间"
+        events = detail_of(agent, code)["events"]
+        assert any(
+            e["actor"]["display_name"] == "张敏" and (e.get("note") == reason or e.get("to_value") == "in_progress")
+            for e in events
+        ), "重开应写入带原因的活动记录"
+    
+        # 再次解决并由员工确认关闭
+        assert agent.post(
+            f"/api/tickets/{code}/resolve", json={"resolution_note": "改为清理浏览器缓存后验证通过"}
+        ).status_code == 200
+        closed = emp.post(f"/api/tickets/{code}/close")
+        assert closed.status_code == 200, closed.text[:300]
+        closed_ticket = ticket_of(closed.json())
+        assert closed_ticket["status"] == "closed" and closed_ticket["closed_at"]
+    
+        # closed 为只读终态：不再接受评论与任何状态变更
+        comment = emp.post(f"/api/tickets/{code}/comments", json={"body": "关闭后仍想补充说明", "is_internal": False})
+        assert comment.status_code == 409
+        assert comment.json()["error"]["code"] == "TICKET_CLOSED"
+    
+        priority = agent.post(f"/api/tickets/{code}/priority", json={"priority": "high"})
+        assert priority.status_code == 409
+        assert priority.json()["error"]["code"] == "TICKET_CLOSED"
+    
+        for url, body in (
+            ("reopen", {"reason": "关闭后无法再次重开问题"}),
+            ("resolve", {"resolution_note": "关闭后不允许再次解决"}),
+            ("claim", None),
+        ):
+            resp = emp.post(f"/api/tickets/{code}/{url}", json=body) if body else agent.post(f"/api/tickets/{code}/{url}")
+>           assert resp.status_code == 409, f"closed 工单 {url} 期望 409 实际 {resp.status_code}"
+E           AssertionError: closed 工单 resolve 期望 409 实际 403
+E           assert 403 == 409
+E            +  where 403 = <Response [403 Forbidden]>.status_code
+
+tests\test_acceptance.py:539: AssertionError
+_________ test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data __________
+
+tmp_path = WindowsPath('C:/Users/1/AppData/Local/Temp/pytest-of-1/pytest-4175/test_ac_019_ac_020_bootstrap_n0')
+
+    def test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data(tmp_path):
+        db_path = tmp_path / "nested" / "dir" / "fresh.db"
+        assert not db_path.exists()
+    
+        # AC-019：首次启动自动创建 SQLite 文件（含父目录）、建表、写入演示数据
+        with TestClient(create_app(db_path)) as first:
+            assert db_path.exists(), "首次启动未创建 SQLite 文件"
+            health = first.get("/api/health")
+            assert health.status_code == 200
+            assert health.json().get("status") == "ok"
+            login(first, EMPLOYEE)
+            ticket = create_ticket(first, title="重启后应保留的工单")
+            code = ticket["code"]
+    
+        # AC-020：重启后的进程（新 app 实例、同一 SQLite 文件）读取到一致数据
+        with TestClient(create_app(db_path)) as second:
+            login(second, AGENT)
+            assert second.post(f"/api/tickets/{code}/claim").status_code == 200
+            assert second.post(
+                f"/api/tickets/{code}/comments", json={"body": "重启后追加的评论", "is_internal": False}
+            ).status_code in (200, 201)
+            assert second.post(
+                f"/api/tickets/{code}/resolve", json={"resolution_note": "重启后完成解决并验证"}
+            ).status_code == 200
+    
+        with TestClient(create_app(db_path)) as third:
+            login(third, EMPLOYEE)
+            payload = detail_of(third, code)
+            detail = payload["ticket"]
+            assert detail["status"] == "resolved"
+            assert detail["first_response_at"] and detail["resolved_at"]
+            assert detail["resolution_note"] == "重启后完成解决并验证"
+            assert [c["body"] for c in payload["comments"]] == ["重启后追加的评论"]
+            assert len(payload["events"]) >= 3
+            assert detail["created_at"] == ticket["created_at"], "创建时间在重启后发生变化"
+    
+>           staff = users_of(third.get("/api/users").json())
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_acceptance.py:766: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+payload = {'error': {'code': 'FORBIDDEN', 'message': '只有支持工程师或服务台负责人可以执行该操作', 'fields': {}}}
+
+    def users_of(payload) -> list:
+        """兼容 {users:[...]} / {items:[...]} / [...] 三种写法。"""
+        if isinstance(payload, list):
+            return payload
+        for key in ("users", "items"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+>       raise AssertionError(f"无法从响应中解析用户列表，实际键：{sorted(payload)}")
+E       AssertionError: 无法从响应中解析用户列表，实际键：['error']
+
+tests\test_acceptance.py:43: AssertionError
+_____________ test_login_demo_accounts_session_cookie_and_logout ______________
+
+clients = <function clients.<locals>._make at 0x000002A12E6AB380>
+
+    def test_login_demo_accounts_session_cookie_and_logout(clients):
+        anon = clients()
+        payload = ok(anon.get("/api/auth/demo-accounts"), (200,))
+        accounts = payload.get("accounts") or payload.get("items") or []
+        assert len(accounts) == 5, f"演示账号应为 5 个，实际 {len(accounts)}"
+        assert {a["role"] for a in accounts} == {"employee", "agent", "manager"}
+        assert sum(1 for a in accounts if a["role"] == "agent") >= 2
+        assert all(a.get("username") and a.get("password") for a in accounts)
+    
+        wrong = anon.post("/api/auth/login", json={"username": EMPLOYEE, "password": "wrong-password"})
+        assert wrong.status_code == 401
+        assert wrong.json()["error"]["message"], "口令错误时应给出中文提示"
+    
+        empty = anon.post("/api/auth/login", json={})
+>       assert empty.status_code == 400
+E       assert 401 == 400
+E        +  where 401 = <Response [401 Unauthorized]>.status_code
+
+tests\test_api.py:80: AssertionError
+_________________ test_passwords_are_hashed_and_never_echoed __________________
+
+clients = <function clients.<locals>._make at 0x000002A12E0C0720>
+db_file = WindowsPath('C:/Users/1/AppData/Local/Temp/pytest-of-1/pytest-4175/test_passwords_are_hashed_and_0/deskflow_test.db')
+
+    def test_passwords_are_hashed_and_never_echoed(clients, db_file):
+        conn = sqlite3.connect(str(db_file), timeout=15.0)
+>       rows = conn.execute("SELECT username, password_hash FROM users").fetchall()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       sqlite3.OperationalError: no such table: users
+
+tests\test_api.py:100: OperationalError
+_______________ test_create_ticket_field_validation_returns_400 _______________
+
+clients = <function clients.<locals>._make at 0x000002A12E4C28E0>
+
+    def test_create_ticket_field_validation_returns_400(clients):
+        emp = clients(EMPLOYEE)
+        cases = [
+            ({"title": "", "description": SAMPLE_DESC, "category": "硬件", "priority": "low"}, "title"),
+            ({"title": "标" * 121, "description": SAMPLE_DESC, "category": "硬件", "priority": "low"}, "title"),
+            ({"title": "路由器无法上网", "description": "太短", "category": "硬件", "priority": "low"}, "description"),
+            ({"title": "路由器无法上网", "description": SAMPLE_DESC, "category": "餐饮报销", "priority": "low"}, "category"),
+            ({"title": "路由器无法上网", "description": SAMPLE_DESC, "category": "硬件", "priority": "critical"}, "priority"),
+            ({"description": SAMPLE_DESC, "category": "硬件", "priority": "low"}, "title"),
+        ]
+        for payload, field in cases:
+            resp = emp.post("/api/tickets", json=payload)
+>           assert resp.status_code == 400, f"{field} 非法应返回 400，实际 {resp.status_code}: {resp.text[:200]}"
+E           AssertionError: title 非法应返回 400，实际 201: {"ticket":{"id":1,"code":"DF-000001","title":"","category":"硬件","priority":"low","status":"new","requester":{"id":1,"display_name":"张敏","role":"employee"},"requester_name":"张敏","assignee":null,"assign
+E           assert 201 == 400
+E            +  where 201 = <Response [201 Created]>.status_code
+
+tests\test_api.py:164: AssertionError
+___________ test_priority_change_is_staff_only_and_recalculates_sla ___________
+
+clients = <function clients.<locals>._make at 0x000002A12E24E980>
+
+    def test_priority_change_is_staff_only_and_recalculates_sla(clients):
+        emp = clients(EMPLOYEE)
+        code = create_ticket(emp, title="VPN 网关持续超时", priority="low")["code"]
+        assert emp.post(f"/api/tickets/{code}/priority", json={"priority": "urgent"}).status_code == 403
+    
+        agent = clients(AGENT)
+        invalid = agent.post(f"/api/tickets/{code}/priority", json={"priority": "blocker"})
+        assert invalid.status_code == 400 and "priority" in invalid.json()["error"]["fields"]
+    
+        missing = agent.post(f"/api/tickets/{code}/priority", json={})
+>       assert missing.status_code == 400 and "priority" in missing.json()["error"]["fields"]
+E       assert (500 == 400)
+E        +  where 500 = <Response [500 Internal Server Error]>.status_code
+
+tests\test_api.py:400: AssertionError
+__________ test_assign_validates_target_and_updates_workbench_filter __________
+
+clients = <function clients.<locals>._make at 0x000002A12E3F5760>
+
+    def test_assign_validates_target_and_updates_workbench_filter(clients):
+        emp = clients(EMPLOYEE)
+        agent = clients(AGENT)
+        code = create_ticket(emp, title="显示器间歇性闪烁", category="硬件")["code"]
+        ok(agent.post(f"/api/tickets/{code}/claim", json={}), (200,))
+    
+        users = users_of(ok(clients(MANAGER).get("/api/users"), (200,)))
+        by_name = {u["display_name"]: u for u in users}
+        wang = by_name["王芳"]
+>       zhang = by_name["张敏"]
+                ^^^^^^^^^^^^^
+E       KeyError: '张敏'
+
+tests\test_api.py:422: KeyError
+_______________________ test_closed_ticket_is_read_only _______________________
+
+clients = <function clients.<locals>._make at 0x000002A12E4F80E0>
+
+    def test_closed_ticket_is_read_only(clients):
+        emp = clients(EMPLOYEE)
+        agent = clients(AGENT)
+        code = create_ticket(emp, title="软件许可即将过期")["code"]
+        ok(agent.post(f"/api/tickets/{code}/claim", json={}), (200,))
+        ok(agent.post(f"/api/tickets/{code}/resolve", json={"resolution_note": "已续期许可并通知用户"}), (200,))
+        ok(emp.post(f"/api/tickets/{code}/close", json={}), (200,))
+    
+        snapshot = detail_of(emp, code)
+        assert snapshot["ticket"]["status"] == "closed"
+    
+        users = {u["display_name"]: u for u in users_of(ok(clients(MANAGER).get("/api/users"), (200,)))}
+        writes = [
+            (f"/api/tickets/{code}/comments", {"body": "关闭后仍想补充说明"}),
+            (f"/api/tickets/{code}/reopen", {"reason": "关闭后试图重新打开工单"}),
+            (f"/api/tickets/{code}/priority", {"priority": "urgent"}),
+            (f"/api/tickets/{code}/claim", {}),
+            (f"/api/tickets/{code}/assign", {"assignee_id": users["王芳"]["id"]}),
+            (f"/api/tickets/{code}/resolve", {"resolution_note": "关闭后再次提交解决说明"}),
+        ]
+        for path, body in writes:
+            resp = agent.post(path, json=body)
+>           assert resp.status_code == 409, f"closed 工单 {path} 应返回 409，实际 {resp.status_code}: {resp.text[:200]}"
+E           AssertionError: closed 工单 /api/tickets/DF-000001/reopen 应返回 409，实际 403: {"error":{"code":"FORBIDDEN","message":"只有工单提交人可以重新打开工单","fields":{}}}
+E           assert 403 == 409
+E            +  where 403 = <Response [403 Forbidden]>.status_code
+
+tests\test_api.py:579: AssertionError
+___________________ test_app_js_escape_helpers_and_no_eval ____________________
+
+assets = {'html': '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="wid...me': {...}, 'password': {...}}, 'additionalProperties': False, 'type': 'object', 'title': 'LoginPayload'}, ...}}}, ...}
+
+    def test_app_js_escape_helpers_and_no_eval(assets):
+        js = assets["js"]
+        assert "escapeHtml" in js, "缺少 escapeHtml 转义函数"
+>       assert js.count("escapeHtml(") >= 5, "escapeHtml 未被广泛使用"
+E       AssertionError: escapeHtml 未被广泛使用
+E       assert 2 >= 5
+E        +  where 2 = <built-in method count of str object at 0x000002A12C438EF0>('escapeHtml(')
+E        +    where <built-in method count of str object at 0x000002A12C438EF0> = "/* DeskFlow 前端：原生 ES2020 + hash 路由 + 同源 API，无构建链、无外部资源。\n   契约源：product/contracts.md（§2 接口 / §3 前端锚点）、ui_design/desig...  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);\n  else boot();\n})();\n".count
+
+tests\test_ui.py:139: AssertionError
+_______________ test_styles_accessibility_and_responsive_tokens _______________
+
+assets = {'html': '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="wid...me': {...}, 'password': {...}}, 'additionalProperties': False, 'type': 'object', 'title': 'LoginPayload'}, ...}}}, ...}
+
+    def test_styles_accessibility_and_responsive_tokens(assets):
+        css = assets["css"]
+        assert ":focus-visible" in css, "缺少可见焦点样式（NFR-005）"
+        assert "prefers-reduced-motion" in css, "缺少 reduced-motion 适配"
+        assert re.search(r"max-width:\s*640px", css), "缺少 640px 窄屏折卡片断点（NFR-006）"
+        assert re.search(r"max-width:\s*1023px", css), "缺少桌面/平板断点"
+        assert "overflow-wrap" in css and re.search(r"min-width:\s*0", css), "缺少防横向溢出规则"
+        assert ".sr-only" in css, "缺少 sr-only 工具类"
+        assert "[data-status" in css and "[data-priority" in css and "[data-sla" in css, (
+            "状态/优先级/SLA 语义选择器缺失"
+        )
+        assert "44px" in css, "窄屏点击目标应 ≥44px"
+        # 令牌：主题变量集中声明
+>       assert ":root" in css and "--color-" in css
+E       AssertionError: assert (':root' in '/* DeskFlow 样式 —— 令牌取自 ui-design/design-system.json（1.0.0）\n   方向：工单票据感（暖纸画布 + 深墨蓝主色 + 陶土橙唯一强调色），细边框分层，无渐变/玻璃拟态 */\n\... }\n  .skeleton { animation: none; }\n}\n\n@media print { .topbar, .toast-region, .error-banner { display: none; } }\n' and '--color-' in '/* DeskFlow 样式 —— 令牌取自 ui-design/design-system.json（1.0.0）\n   方向：工单票据感（暖纸画布 + 深墨蓝主色 + 陶土橙唯一强调色），细边框分层，无渐变/玻璃拟态 */\n\... }\n  .skeleton { animation: none; }\n}\n\n@media print { .topbar, .toast-region, .error-banner { display: none; } }\n')
+
+tests\test_ui.py:177: AssertionError
+___________ test_frontend_endpoints_and_hash_routes_match_real_api ____________
+
+assets = {'html': '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="wid...me': {...}, 'password': {...}}, 'additionalProperties': False, 'type': 'object', 'title': 'LoginPayload'}, ...}}}, ...}
+
+    def test_frontend_endpoints_and_hash_routes_match_real_api(assets):
+        js = assets["js"]
+        for endpoint in FRONTEND_ENDPOINTS:
+            assert endpoint in js, f"app.js 未调用 {endpoint}"
+        for action in ("/claim", "/priority", "/assign", "/resolve", "/close", "/reopen", "/comments"):
+>           assert action in js, f"app.js 缺少状态动作 {action}"
+E           AssertionError: app.js 缺少状态动作 /claim
+E           assert '/claim' in "/* DeskFlow 前端：原生 ES2020 + hash 路由 + 同源 API，无构建链、无外部资源。\n   契约源：product/contracts.md（§2 接口 / §3 前端锚点）、ui_design/desig...  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);\n  else boot();\n})();\n"
+
+tests\test_ui.py:200: AssertionError
+============================== warnings summary ===============================
+..\..\..\.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\Project\Multi-JAgent\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests\test_acceptance.py::test_ac_011_comment_appended_and_blank_rejected
+FAILED tests\test_acceptance.py::test_ac_014_close_readonly_and_reopen_returns_to_queue
+FAILED tests\test_acceptance.py::test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data
+FAILED tests\test_api.py::test_login_demo_accounts_session_cookie_and_logout
+FAILED tests\test_api.py::test_passwords_are_hashed_and_never_echoed - sqlite...
+FAILED tests\test_api.py::test_create_ticket_field_validation_returns_400 - A...
+FAILED tests\test_api.py::test_priority_change_is_staff_only_and_recalculates_sla
+FAILED tests\test_api.py::test_assign_validates_target_and_updates_workbench_filter
+FAILED tests\test_api.py::test_closed_ticket_is_read_only - AssertionError: c...
+FAILED tests\test_ui.py::test_app_js_escape_helpers_and_no_eval - AssertionEr...
+FAILED tests\test_ui.py::test_styles_accessibility_and_responsive_tokens - As...
+FAILED tests\test_ui.py::test_frontend_endpoints_and_hash_routes_match_real_api

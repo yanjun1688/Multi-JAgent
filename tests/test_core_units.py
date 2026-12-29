@@ -76,6 +76,9 @@ def test_config_from_environment_and_validation(tmp_path, monkeypatch) -> None:
         "MULTIJ_MODEL",
         "MULTIJ_BASE_URL",
         "MULTIJ_API_KEY",
+        "LLM_MODEL_NAME",
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
         "MULTIJ_MAX_TURNS",
         "MULTIJ_MAX_REWORK_CYCLES",
         "MULTIJ_PORT",
@@ -107,6 +110,34 @@ def test_config_from_environment_and_validation(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("MULTIJ_MAX_TURNS", "not-a-number")
     with pytest.raises(ValueError, match="整数"):
         load_settings(tmp_path)
+
+
+def test_llm_generic_names_are_supported_and_take_precedence(tmp_path, monkeypatch) -> None:
+    for name in (
+        "MULTIJ_PROVIDER",
+        "MULTIJ_MODEL",
+        "MULTIJ_BASE_URL",
+        "MULTIJ_API_KEY",
+        "LLM_MODEL_NAME",
+        "LLM_BASE_URL",
+        "LLM_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LLM_API_KEY", "llm-key")
+    monkeypatch.setenv("LLM_MODEL_NAME", "deepseek-flash")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.deepseek.com/")
+    monkeypatch.setenv("MULTIJ_API_KEY", "legacy-key")
+    monkeypatch.setenv("MULTIJ_MODEL", "legacy-model")
+    monkeypatch.setenv("MULTIJ_BASE_URL", "https://legacy.example/v1")
+    settings = load_settings(tmp_path)
+    assert settings.provider == "openai"  # inferred from LLM_* when MULTIJ_PROVIDER is unset
+    assert settings.api_key == "llm-key"
+    assert settings.model == "deepseek-flash"
+    assert settings.base_url == "https://api.deepseek.com"
+    assert "llm-key" not in json.dumps(settings.public_dict())
+    assert settings.public_dict()["api_key_configured"] is True
+    monkeypatch.setenv("MULTIJ_PROVIDER", "demo")
+    assert load_settings(tmp_path).provider == "demo"
 
 
 def test_database_lifecycle_events_and_recovery(tmp_path) -> None:

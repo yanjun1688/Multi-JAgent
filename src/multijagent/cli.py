@@ -15,6 +15,7 @@ from typing import Any
 
 from . import __version__
 from .config import Settings, load_settings
+from .export import build_run_export
 from .models import TaskBrief
 from .pipeline import STAGES
 from .service import RunService, ServiceError
@@ -25,6 +26,7 @@ STATUS_LABEL = {
     "completed": "已完成",
     "failed": "失败",
     "interrupted": "已中断",
+    "cancelled": "已取消",
     "pending": "待执行",
     "blocked": "阻塞",
 }
@@ -70,8 +72,12 @@ def _event_printer(verbose: bool = False):
             print(f"[未通过] {stage} · {message}", flush=True)
         elif event_type == "rework_requested":
             print(f"[返工] {message}", flush=True)
-        elif event_type in {"run_started", "run_resumed", "run_failed", "run_completed"}:
-            prefix = "完成" if event_type == "run_completed" else "失败" if event_type == "run_failed" else "运行"
+        elif event_type in {"run_started", "run_resumed", "run_failed", "run_completed", "run_cancelled"}:
+            prefix = {
+                "run_completed": "完成",
+                "run_failed": "失败",
+                "run_cancelled": "已取消",
+            }.get(event_type, "运行")
             print(f"[{prefix}] {message}", flush=True)
         elif event_type == "tool_call" and verbose:
             result = (event.get("data") or {}).get("ok")
@@ -196,7 +202,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     service = RunService(settings)
     try:
         sink = None if args.json else _event_printer(args.verbose)
-        run = service.resume_run(args.run_id, background=False, event_sink=sink)
+        run = service.resume_run(args.run_id, background=False, event_sink=sink, note=args.note)
     except ServiceError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2
@@ -219,6 +225,42 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cancel(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    service = RunService(settings)
+    try:
+        run = service.cancel_run(args.run_id)
+    except ServiceError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    if run["status"] == "cancelled":
+        print(f"运行 {args.run_id} 已取消。")
+    else:
+        print(f"取消请求已发送给运行 {args.run_id}；它会在当前模型调用或工具执行结束后安全停止。")
+    return 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    service = RunService(settings)
+    try:
+        data, filename = build_run_export(service.db, settings.runs_dir, args.run_id)
+    except (KeyError, FileNotFoundError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    if args.output:
+        target = Path(args.output).expanduser().resolve()
+    else:
+        target = (settings.root / "exports" / filename).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    print(f"交付包已导出：{target}（{len(data) / 1024:.1f} KB）")
+    return 0
+
+
 def _cmd_agents(_args: argparse.Namespace) -> int:
     print("Multi-JAgent 标准交付流水线")
     print("-" * 78)
@@ -238,7 +280,7 @@ def _port_available(host: str, port: int) -> bool:
         return False
 
 
-def _cmd_doctor(_args: argparse.Namespace) -> int:
+def _cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     print("Multi-JAgent doctor")
     print(f"[PASS] Python {sys.version.split()[0]} ({sys.executable})")
@@ -261,8 +303,8 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         return 1
     try:
         service = RunService(settings)
-        runs = service.list_runs(limit=1)
-        print(f"[PASS] SQLite 可访问：{settings.db_path}（已有 {len(runs)} 条最近运行）")
+        all_runs = service.list_runs(limit=500)
+        print(f"[PASS] SQLite 可访问：{settings.db_path}（已有 {len(all_runs)} 条运行）")
     except Exception as exc:  # noqa: BLE001
         print(f"[FAIL] SQLite 初始化失败：{type(exc).__name__}: {exc}")
         ok = False
@@ -270,9 +312,21 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if settings.provider == "demo":
         print("[PASS] Provider: demo（内置 DeskFlow 场景回放，无需密钥）")
     elif settings.api_key:
-        print(f"[PASS] Provider: openai 兼容 · {settings.base_url} · {settings.model} · API key 已配置")
+        print(f"[PASS] Provider: openai 兼容 · {settings.base_url} · {settings.model} · API key 已配置（来自 LLM_* 或 MULTIJ_*）")
     else:
-        print(f"[WARN] Provider: openai 兼容 · {settings.base_url} · {settings.model} · 未配置 MULTIJ_API_KEY（本地免密服务可忽略）")
+        print(f"[WARN] Provider: openai 兼容 · {settings.base_url} · {settings.model} · 未配置 LLM_API_KEY / MULTIJ_API_KEY（本地免密服务可忽略）")
+    print(
+        f"[INFO] 生成预算：max_output_tokens={settings.max_output_tokens} · "
+        f"history_char_budget={settings.history_char_budget} · max_turns={settings.max_turns} · "
+        f"max_total_tokens={settings.max_total_tokens or '不限额'}"
+    )
+    if args.live:
+        if settings.provider == "demo":
+            print("[INFO] --live 跳过：demo provider 不访问网络")
+        else:
+            live_code = _live_provider_probe(settings)
+            if live_code != 0:
+                ok = False
     for label, host, port in (
         ("Dashboard", settings.host, settings.port),
         ("示例应用部署", settings.deploy_host, settings.deploy_port),
@@ -305,6 +359,39 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
             print("[WARN] Docker 探测超时或失败（本地 Python 运行不受影响）")
     print(f"[INFO] 配置摘要：{json.dumps(public, ensure_ascii=False)}")
     return 0 if ok else 1
+
+
+def _live_provider_probe(settings: Settings) -> int:
+    """Read-only gateway check: GET /models; never prints credentials."""
+    import httpx
+
+    base = settings.base_url.rstrip("/")
+    endpoint = base[:-len("/chat/completions")] if base.endswith("/chat/completions") else base
+    headers = {"Authorization": f"Bearer {settings.api_key}"} if settings.api_key else {}
+    try:
+        with httpx.Client(timeout=15.0, trust_env=False) as client:
+            response = client.get(endpoint + "/models", headers=headers)
+        if response.status_code != 200:
+            print(f"[FAIL] 模型网关 /models 返回 HTTP {response.status_code}；请检查 LLM_BASE_URL 与 LLM_API_KEY")
+            return 1
+        try:
+            payload = response.json()
+            models = [
+                str(item.get("id"))
+                for item in payload.get("data", [])
+                if isinstance(item, dict) and item.get("id")
+            ]
+        except ValueError:
+            print("[WARN] 模型网关已响应，但 /models 返回不是标准 JSON；无法列出模型")
+            return 0
+        if models and settings.model not in models:
+            print(f"[WARN] 网关可用，但模型列表未包含 {settings.model}；可用模型：{', '.join(models[:12])}")
+            return 0
+        print(f"[PASS] 模型网关 /models 可用；模型 {settings.model} 已列出")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        print(f"[FAIL] 无法连接模型网关：{type(exc).__name__}: {exc}")
+        return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -342,16 +429,27 @@ def build_parser() -> argparse.ArgumentParser:
     resume_parser.add_argument("run_id")
     resume_parser.add_argument("--json", action="store_true")
     resume_parser.add_argument("--verbose", action="store_true")
+    resume_parser.add_argument("--note", default=None, help="给即将恢复阶段的操作者说明（写入该阶段提示词，≤4000 字符）")
     resume_parser.set_defaults(func=_cmd_resume)
 
     stop_parser = sub.add_parser("stop", help="停止某次运行托管的本地示例实例")
     stop_parser.add_argument("run_id")
     stop_parser.set_defaults(func=_cmd_stop)
 
+    cancel_parser = sub.add_parser("cancel", help="请求取消排队中或运行中的交付")
+    cancel_parser.add_argument("run_id")
+    cancel_parser.set_defaults(func=_cmd_cancel)
+
+    export_parser = sub.add_parser("export", help="把运行的摘要、全部产物版本与工作区导出为 zip")
+    export_parser.add_argument("run_id")
+    export_parser.add_argument("-o", "--output", default=None, help="输出文件（默认 exports/<run_id>-delivery.zip）")
+    export_parser.set_defaults(func=_cmd_export)
+
     agents_parser = sub.add_parser("agents", help="列出自研的 7 个角色、职责与工具")
     agents_parser.set_defaults(func=_cmd_agents)
 
     doctor_parser = sub.add_parser("doctor", help="自检 Python、目录、SQLite、Provider 与端口")
+    doctor_parser.add_argument("--live", action="store_true", help="只读探测模型网关的 /models（不发起计费对话）")
     doctor_parser.set_defaults(func=_cmd_doctor)
 
     return parser

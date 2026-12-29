@@ -59,10 +59,26 @@ WRITE_POLICIES: dict[str, tuple[str, ...]] = {
 _BACKEND_DENIED_PREFIXES = ("app/static/",)
 _MAX_FILE_BYTES = 1_500_000
 _IGNORED_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".git", "data"}
+_OMITTED_HINTS = (
+    "此处从历史中省略",
+    "content omitted from history",
+    "content_omitted",
+    "Content was already written to disk and is omitted from history",
+)
 
 
 class StorageError(ValueError):
     """Raised when a tool asks to write outside its policy or the sandbox."""
+
+
+def _reject_omitted_placeholder(content: str, kind: str) -> None:
+    """Refuse to persist context-compaction placeholders as if they were real content."""
+    compact = content.strip()
+    if len(compact) <= 1200 and any(hint in compact for hint in _OMITTED_HINTS):
+        raise StorageError(
+            f"拒绝写入：{kind}内容看起来是上下文压缩占位符，而不是真实内容。"
+            "请先用 read_file 读取现有文件或重新生成完整内容，再执行写入。"
+        )
 
 
 class ArtifactStore:
@@ -92,6 +108,7 @@ class ArtifactStore:
         name = self.validate_name(name)
         if not isinstance(content, str):
             raise StorageError("产物内容必须是字符串")
+        _reject_omitted_placeholder(content, "产物")
         data = content.encode("utf-8")
         if len(data) > _MAX_FILE_BYTES:
             raise StorageError(f"产物超过 {_MAX_FILE_BYTES // 1000} KB 上限")
@@ -175,6 +192,7 @@ class Workspace:
     def write_text(self, stage_id: str, relative_path: str, content: str) -> dict[str, Any]:
         if not isinstance(content, str):
             raise StorageError("文件内容必须是字符串")
+        _reject_omitted_placeholder(content, "文件")
         path, relative = self._resolve(relative_path)
         self._check_policy(stage_id, relative)
         if relative.endswith("/"):

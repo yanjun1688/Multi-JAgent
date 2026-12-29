@@ -142,6 +142,15 @@ def _require_str(args: dict[str, Any], key: str) -> str:
     return value
 
 
+def _content_arg(args: dict[str, Any]) -> str:
+    if "content" not in args and args.get("content_omitted"):
+        raise ValueError(
+            "参数 content 已因上下文压缩从历史中省略，不能直接复用该参数；"
+            "请先用 read_file 读取当前文件，或提供完整的真实内容再写入。"
+        )
+    return _require_str(args, "content")
+
+
 def _optional_str(args: dict[str, Any], key: str) -> str | None:
     value = args.get(key)
     if value is None:
@@ -195,6 +204,17 @@ class ToolBox:
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
         self.db.add_tokens(self.run_id, prompt_tokens, completion_tokens)
+
+    def note(self, event_type: str, message: str, data: dict[str, Any] | None = None) -> None:
+        """Emit a non-tool agent event (for example context compaction)."""
+        if self._emit is not None:
+            self._emit(event_type, message, data or {})
+
+    def token_budget_exceeded(self) -> bool:
+        limit = int(self.settings.max_total_tokens or 0)
+        if limit <= 0:
+            return False
+        return self.db.get_token_totals(self.run_id)["total_tokens"] >= limit
 
     # ---------------------------------------------------------------- calling
     def call(self, name: str, args: Any) -> tuple[dict[str, Any], AgentResult | None]:
@@ -304,7 +324,7 @@ class ToolBox:
 
     def _write_artifact(self, args: dict[str, Any]) -> dict[str, Any]:
         name = _require_str(args, "name").strip()
-        content = _require_str(args, "content")
+        content = _content_arg(args)
         title = _optional_str(args, "title")
         record = self.artifacts.write_text(
             run_id=self.run_id,
@@ -327,7 +347,7 @@ class ToolBox:
 
     def _write_file(self, args: dict[str, Any]) -> dict[str, Any]:
         path = _require_str(args, "path")
-        content = _require_str(args, "content")
+        content = _content_arg(args)
         record = self.workspace.write_text(self.stage_id, path, content)
         return {"ok": True, **record, "message": f"已写入 {record['path']}（{record['lines']} 行）"}
 

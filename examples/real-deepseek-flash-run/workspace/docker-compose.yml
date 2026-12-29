@@ -1,0 +1,33 @@
+# DeskFlow 内部 IT 服务台 —— 单服务编排（不含已废弃的顶层 version 字段）
+# 启动：docker compose up -d --build
+# 访问：http://127.0.0.1:8765/
+services:
+  deskflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: deskflow:local
+    container_name: deskflow
+    ports:
+      # 宿主 8765 → 容器 8000（与本地 uvicorn 默认 8000 错开，便于并存）
+      - "8765:8000"
+    environment:
+      DESKFLOW_DB: /data/deskflow.db
+      TZ: UTC
+    volumes:
+      # SQLite 唯一持久化位置：/data/deskflow.db（命名卷 deskflow-data）
+      - deskflow-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4); sys.exit(0 if r.status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  deskflow-data:

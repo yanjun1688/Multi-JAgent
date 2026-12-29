@@ -24,6 +24,8 @@ class LLMResponse:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
+    reasoning_content: str = ""
+    finish_reason: str = ""
 
 
 class LLMProvider(ABC):

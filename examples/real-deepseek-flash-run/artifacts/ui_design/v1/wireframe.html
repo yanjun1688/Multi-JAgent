@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeskFlow 低保真线框图 v1.0</title>
+<style>
+  :root{
+    --ink:#17212B; --muted:#5A6A78; --line:#C8D2D8; --line2:#DDE4E8;
+    --canvas:#F5F6F4; --surface:#FFFFFF; --brand:#0B5D52; --accent:#C2681B;
+    --warn:#B4761A; --danger:#B3261E; --ok:#1E7A46;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;max-width:100%;overflow-x:hidden}
+  body{
+    font:14px/1.6 "Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    color:var(--ink); background:var(--canvas); padding:20px 16px 64px;
+  }
+  h1{font-size:20px;margin:0 0 4px}
+  h2{font-size:15px;margin:0;letter-spacing:.02em}
+  h3{font-size:13px;margin:0 0 6px;color:var(--muted);font-weight:600}
+  p{margin:0 0 8px}
+  .doc-head{border-bottom:2px solid var(--ink);padding-bottom:12px;margin-bottom:20px}
+  .doc-head p{color:var(--muted);font-size:12.5px;margin:0}
+  .legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12px;color:var(--muted);margin-top:10px}
+  .legend b{color:var(--ink)}
+  .frame{
+    background:var(--surface);border:1px solid var(--line);border-radius:10px;
+    padding:14px;margin:0 0 22px;overflow:hidden;
+  }
+  .frame .cap{
+    display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;
+    border-bottom:1px dashed var(--line2);padding-bottom:8px;margin-bottom:12px;
+  }
+  .cap .tag{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--brand);background:#E7F1EF;border-radius:4px;padding:1px 6px}
+  .cap .note{font-size:12px;color:var(--muted)}
+  /* 线框基元 */
+  .nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-bottom:12px;background:#FAFBFB;font-size:12.5px}
+  .nav .logo{font-weight:700;letter-spacing:.06em;margin-right:6px}
+  .nav .item{border:1px solid var(--line2);border-radius:4px;padding:2px 8px;color:var(--muted)}
+  .nav .item.on{border-color:var(--brand);color:var(--brand);background:#E7F1EF;font-weight:600}
+  .nav .sp{flex:1}
+  .box{border:1px dashed var(--line);border-radius:6px;padding:10px;background:#FDFDFD}
+  .box.solid{border-style:solid}
+  .row{display:flex;gap:10px;flex-wrap:wrap}
+  .col{flex:1 1 220px;min-width:0}
+  .ph{color:var(--muted);font-size:12px}
+  .field{margin-bottom:10px}
+  .label{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+  .input{border:1px solid var(--line);border-radius:4px;background:#FFF;padding:6px 8px;font-size:12.5px;color:var(--muted);min-height:30px}
+  .input.err{border-color:var(--danger);background:#FBF3F2}
+  .btn{display:inline-block;border:1px solid var(--brand);border-radius:4px;padding:4px 10px;font-size:12.5px;color:#FFF;background:var(--brand)}
+  .btn.ghost{background:#FFF;color:var(--ink);border-color:var(--line)}
+  .btn.warn{background:#FFF;color:var(--danger);border-color:var(--danger)}
+  .btn.sm{padding:2px 7px;font-size:11.5px}
+  .badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 8px;font-size:11.5px;white-space:nowrap}
+  .badge.new{border-color:#8AA6B8;color:#2A5570;background:#EEF4F8}
+  .badge.prog{border-color:var(--accent);color:#8A4A11;background:#FBF1E7}
+  .badge.resolved{border-color:var(--ok);color:#175E33;background:#EDF6F0}
+  .badge.closed{border-color:#97A3AC;color:#4C5A66;background:#F1F3F5}
+  .prio{font-size:11.5px;color:var(--muted);border:1px solid var(--line2);border-radius:4px;padding:1px 6px;white-space:nowrap}
+  .prio.urgent{border-color:var(--danger);color:var(--danger);font-weight:700}
+  .prio.high{border-color:var(--warn);color:#8A5A10;font-weight:600}
+  /* 列表 */
+  .thead,.trow{display:grid;grid-template-columns:96px 1.7fr 104px 96px 116px 130px 168px;gap:8px;align-items:center}
+  .thead{font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--line);padding-bottom:5px;margin-bottom:8px;letter-spacing:.03em}
+  .trow{border:1px solid var(--line2);border-radius:6px;padding:8px;margin-bottom:8px;font-size:12.5px;background:#FFF}
+  .trow .code{font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--brand)}
+  .trow .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .sla{border-radius:4px;padding:2px 6px;font-size:11.5px;display:inline-block;border:1px solid var(--line2);color:var(--muted)}
+  .sla.near{border-color:var(--warn);color:#8A5A10;background:#FDF7EC}
+  .sla.breached{border-color:var(--danger);color:#8C1D18;background:#FBF1F0}
+  /* 概览卡片 */
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+  .mcard{border:1px solid var(--line);border-radius:8px;padding:10px;background:#FFF}
+  .mcard .k{font-size:11.5px;color:var(--muted)}
+  .mcard .v{font:700 22px/1.2 ui-monospace,Consolas,monospace;margin:2px 0 4px}
+  .mcard .drill{font-size:11.5px;color:var(--accent);border-bottom:1px dashed var(--accent)}
+  .bars{display:flex;align-items:flex-end;gap:6px;height:76px;border-bottom:1px solid var(--line);padding-top:6px}
+  .bars .b{flex:1;background:#DDE9E6;border:1px solid #BBD3CD;border-radius:3px 3px 0 0;min-height:6px}
+  .axis{display:flex;gap:6px;font-size:10.5px;color:var(--muted);margin-top:3px}
+  .axis span{flex:1;text-align:center}
+  /* 详情 */
+  .kv{display:grid;grid-template-columns:84px 1fr;gap:6px 10px;font-size:12.5px}
+  .kv dt{color:var(--muted);margin:0}
+  .kv dd{margin:0;color:var(--ink)}
+  .tl{border-left:2px solid var(--line2);padding-left:12px;list-style:none;margin:0;font-size:12.5px}
+  .tl li{position:relative;padding-bottom:10px}
+  .tl li::before{content:"";position:absolute;left:-17px;top:6px;width:7px;height:7px;border-radius:50%;background:var(--line);border:1px solid var(--surface)}
+  .tl li.int::before{background:var(--accent)}
+  .cmt{border:1px solid var(--line2);border-radius:6px;padding:8px;margin-bottom:8px;font-size:12.5px;background:#FFF}
+  .cmt.internal{border-color:var(--accent);background:#FDF6EE}
+  .cmt .meta{font-size:11.5px;color:var(--muted);margin-bottom:4px}
+  .live{border:1px dashed var(--accent);border-radius:4px;padding:4px 8px;font-size:11.5px;color:#8A4A11;background:#FDF7EF}
+  .empty{border:1px dashed var(--line);border-radius:6px;padding:20px;text-align:center;color:var(--muted);font-size:12.5px;background:#FBFCFB}
+  .anno{border-left:3px solid var(--accent);padding:6px 10px;background:#FDF9F4;font-size:12px;color:#6E4A20;border-radius:0 4px 4px 0;margin-top:10px}
+  /* 窄屏示意 */
+  .mobile{max-width:260px;border:2px solid var(--ink);border-radius:16px;padding:10px;background:#FFF}
+  .mobile .mcardx{border:1px solid var(--line2);border-radius:6px;padding:8px;margin-bottom:8px;font-size:12px}
+  .mobile dl{display:grid;grid-template-columns:64px 1fr;gap:4px 8px;margin:6px 0 0;font-size:11.5px}
+  .mobile dt{color:var(--muted);margin:0}
+  .mobile dd{margin:0}
+  .foot{font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:10px}
+  .nowrap{white-space:nowrap}
+  @media (max-width:640px){
+    .thead{display:none}
+    .trow{grid-template-columns:1fr;gap:6px}
+    .trow .acts{justify-content:flex-start}
+  }
+</style>
+</head>
+<body>
+
+<div class="doc-head">
+  <h1>DeskFlow 内部 IT 服务台 · 低保真线框图</h1>
+  <p>配套 <b>ui-spec.md</b> 与 <b>design-system.json</b>。6 个视图，单页 hash 路由；本文件仅表达信息层级、区块、操作与状态，不含样式规范细节。</p>
+  <div class="legend">
+    <span><b>虚线框</b> = 占位区块</span>
+    <span><b>实线框</b> = 真实可交互组件</span>
+    <span><b>标签样式</b> = 状态/优先级一律「文字 + 边框色」</span>
+    <span><b>橙色虚线</b> = aria-live 反馈区</span>
+  </div>
+</div>
+
+<!-- 1 登录 -->
+<section class="frame" aria-labelledby="wf-login">
+  <div class="cap"><h2 id="wf-login">1 · 登录页</h2><span class="tag">#/login</span><span class="note">公开 · 未登录统一落此页</span></div>
+  <div class="nav"><span class="logo">DeskFlow</span><span class="sp"></span><span class="ph">（未登录时不渲染导航与 #logout-btn）</span></div>
+  <div class="row">
+    <div class="col box">
+      <h3>登录表单 #login-form</h3>
+      <div class="field"><span class="label">用户名 <span class="nowrap">#login-username</span></span><div class="input">如 zhang.wei</div></div>
+      <div class="field"><span class="label">口令 <span class="nowrap">#login-password</span></span><div class="input">••••••••</div></div>
+      <div class="field"><span class="btn" id="login-submit">登录 #login-submit</span></div>
+      <div class="live">#login-error role="alert"：用户名或口令不正确（不指明哪个字段错）</div>
+      <div class="anno">校验失败时焦点不移出表单；Enter 即提交；错误只在此处出现，不用浏览器原生 alert。</div>
+    </div>
+    <div class="col box">
+      <h3>演示账号 #demo-accounts</h3>
+      <div class="cmt"><div class="meta">zhang.wei · 员工 employee</div>口令演示，点击「使用」自动填入用户名</div>
+      <div class="cmt"><div class="meta">li.wei · 支持工程师 agent</div>口令演示</div>
+      <div class="cmt"><div class="meta">chen.min · 服务台负责人 manager</div>口令演示</div>
+      <div class="anno">标注「仅供内部演示，不预置真实账号」；切换角色右上角有说明文案。</div>
+    </div>
+  </div>
+</section>
+
+<!-- 2 我的工单 -->
+<section class="frame" aria-labelledby="wf-my">
+  <div class="cap"><h2 id="wf-my">2 · 我的工单（列表视图，员工首页）</h2><span class="tag">#/my-tickets</span><span class="note">固定 scope=mine · 默认 status=open · 默认 sort=updated_desc</span></div>
+  <div class="nav">
+    <span class="logo">DeskFlow</span>
+    <span class="item on">我的工单</span><span class="item">新建工单</span>
+    <span class="sp"></span>
+    <span class="ph">张伟 · 员工</span><span class="item">退出登录</span>
+  </div>
+  <div class="box" style="margin-bottom:12px">
+    <h3>筛选条 #filters（移动端整行堆叠）</h3>
+    <div class="row">
+      <div class="col input" style="flex:2 1 200px">搜索标题/描述/工单号 #filter-q</div>
+      <div class="col input" style="flex:1 1 110px">状态 #filter-status ▾</div>
+      <div class="col input" style="flex:1 1 120px">分类 #filter-category ▾</div>
+      <div class="col input" style="flex:1 1 110px">优先级 #filter-priority ▾</div>
+      <div class="col input" style="flex:1 1 110px">排序 #sort-select ▾</div>
+    </div>
+    <div class="ph">共 <b>#list-count = total</b> 条 · 清空筛选（重置为默认）</div>
+  </div>
+  <div class="thead"><span>工单号</span><span>标题 / 分类</span><span>状态</span><span>优先级</span><span>SLA</span><span>更新时间</span><span>操作</span></div>
+  <div class="trow" data-code="DF-000013">
+    <span class="code">DF-000013</span>
+    <span>笔记本无法连接公司 VPN<div class="ph">网络与 VPN</div></span>
+    <span><span class="badge prog">处理中</span></span>
+    <span><span class="prio high">高</span></span>
+    <span><span class="sla near">临近 · 剩 3 小时 12 分</span></span>
+    <span class="ph">2026-01-31 10:24</span>
+    <span class="nowrap"><span class="btn ghost sm">查看详情 →</span></span>
+  </div>
+  <div class="trow" data-code="DF-000011">
+    <span class="code">DF-000011</span>
+    <span>申请开通设计软件许可<div class="ph">软件与许可</div></span>
+    <span><span class="badge resolved">已解决</span></span>
+    <span><span class="prio">中</span></span>
+    <span><span class="sla">— 无需计时</span></span>
+    <span class="ph">2026-01-30 17:05</span>
+    <span class="nowrap"><span class="btn ghost sm">确认已解决</span> <span class="btn ghost sm">仍有问题</span></span>
+  </div>
+  <div class="anno">员工侧操作只有「查看详情 / 确认已解决 / 仍有问题 / 补充评论」；不渲染受理、指派、改优先级入口（服务端仍二次校验，越权 403）。</div>
+  <div class="row" style="margin-top:12px">
+    <div class="col box"><h3>空态 #ticket-empty</h3><div class="empty">当前筛选条件下没有匹配的工单，可调整筛选或清空搜索词</div></div>
+    <div class="col box"><h3>加载 / 错误</h3><div class="ph" data-state="loading">加载中…</div><div class="live" data-state="error">加载失败：<span class="ph">接口中文 message</span> · 重试</div></div>
+    <div class="col box"><h3>分页 #pagination</h3><div class="ph">上一页 #page-prev · 第 1 / 3 页 #page-info · 下一页 #page-next</div></div>
+  </div>
+</section>
+
+<!-- 3 新建工单 -->
+<section class="frame" aria-labelledby="wf-new">
+  <div class="cap"><h2 id="wf-new">3 · 新建工单</h2><span class="tag">#/tickets/new</span><span class="note">4 字段 · 目标 ≤60 秒提交</span></div>
+  <div class="nav"><span class="logo">DeskFlow</span><span class="item">我的工单</span><span class="item on">新建工单</span><span class="sp"></span><span class="ph">张伟 · 员工</span></div>
+  <div class="row">
+    <div class="col box" style="flex:2 1 380px">
+      <h3>表单 #ticket-form</h3>
+      <div class="field"><span class="label">标题（必填，≤120 字）#ticket-title</span><div class="input">笔记本无法连接公司 VPN</div></div>
+      <div class="field"><span class="label">问题描述（必填，10–4000 字）#ticket-description</span><div class="input err" style="min-height:70px">连不上 vpn</div><div class="ph" style="color:var(--danger)">问题描述至少 10 个字符，请补充故障现象与出现时间</div></div>
+      <div class="row">
+        <div class="field col"><span class="label">分类（必选）#ticket-category</span><div class="input">网络与 VPN ▾（6 项固定）</div></div>
+        <div class="field col"><span class="label">优先级 #ticket-priority</span><div class="input">中 ▾（低/中/高/紧急）</div></div>
+      </div>
+      <div class="field"><span class="btn">提交工单 #ticket-submit</span> <span class="btn ghost">取消，返回我的工单</span></div>
+      <div class="live">#ticket-form-error role="alert" aria-live="assertive"：逐字段填入 error.fields 的中文提示</div>
+      <div class="anno">校验就地提示：错误字段加红框 + 下方小字 + aria-describedby；提交成功跳 #/tickets/{code} 并 toast「工单已提交，工单号 DF-000013」；失败不建立工单、保留已填内容。</div>
+    </div>
+    <div class="col box" style="flex:1 1 200px">
+      <h3>右侧辅助（非表单）</h3>
+      <p class="ph">SLA 目标提示：紧急 1 小时首次响应 / 4 小时解决；高 4h/24h；中 8h/48h；低 16h/72h。</p>
+      <p class="ph">说明：提交后可在「我的工单」与详情页随时查看处理人与剩余时限，无需追问。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 4 工单详情 -->
+<section class="frame" aria-labelledby="wf-detail">
+  <div class="cap"><h2 id="wf-detail">4 · 工单详情（三方共享，按角色差异化渲染）</h2><span class="tag">#/tickets/DF-000013</span><span class="note">本图以 agent 视角绘制；员工视角隐藏内部备注与支持侧操作</span></div>
+  <div class="nav"><span class="logo">DeskFlow</span><span class="item">我的工单</span><span class="item">新建工单</span><span class="item on">支持工作台</span><span class="sp"></span><span class="ph">李伟 · 支持工程师</span></div>
+  <div class="row">
+    <div class="col box solid" style="flex:2 1 380px">
+      <h3>头部</h3>
+      <div class="row" style="align-items:center;gap:8px">
+        <span class="code" style="font:700 14px/1.4 ui-monospace,Consolas,monospace;color:var(--brand)">DF-000013 #detail-code</span>
+        <span class="badge prog" id="detail-status">处理中</span>
+        <span class="prio high" id="detail-priority">高</span>
+        <span class="sla near" id="detail-sla">解决截止 2026-01-31 14:00 · 临近</span>
+      </div>
+      <p style="margin-top:8px"><b>笔记本无法连接公司 VPN</b></p>
+      <dl class="kv">
+        <dt>分类</dt><dd>网络与 VPN</dd>
+        <dt>提交人</dt><dd>张伟 · 2026-01-31 09:12 提交</dd>
+        <dt>受理人</dt><dd id="detail-assignee">李伟（我）</dd>
+        <dt>描述</dt><dd>在公司 WiFi 下 VPN 客户端一直停在「正在验证凭据」，昨天仍正常；重装客户端无效。</dd>
+        <dt>解决说明</dt><dd class="ph">（未解决时为空；解决后对提交人可见）</dd>
+      </dl>
+      <h3 style="margin-top:14px">操作区（角色化）</h3>
+      <div class="row" style="gap:6px">
+        <span class="btn">受理 #action-claim</span>
+        <span class="btn ghost">改优先级 #action-priority ▾</span>
+        <span class="btn ghost">指派 #action-assign ▾</span>
+        <span class="btn ghost">解决 #action-resolve（填 ≥5 字说明）</span>
+      </div>
+      <div class="ph" style="margin-top:6px">员工视角：<span class="btn ghost sm">确认已解决 #action-close</span> <span class="btn ghost sm">仍有问题 #action-reopen</span></div>
+      <div class="live" style="margin-top:8px">#toast role="status"：已受理，受理人 李伟 / 该工单已被 li.wei 受理（409 提示，按钮随后置为不可点）</div>
+      <div class="anno">closed 状态：全部写操作入口隐藏或禁用，页面顶部显示「该工单已关闭，仅可查看」；接口返回 409 TICKET_CLOSED 时同样展示该文案。</div>
+    </div>
+    <div class="col" style="flex:1 1 240px">
+      <div class="box" style="margin-bottom:10px">
+        <h3>活动历史 #event-list（升序，只增不改）</h3>
+        <ul class="tl">
+          <li>张伟 创建了工单 · 09:12</li>
+          <li>李伟 受理了工单 · 09:30</li>
+          <li>李伟 将优先级 中 → 高 · 09:31</li>
+          <li class="int">李伟 添加了内部备注 · 09:40 <span class="ph">（仅支持侧可见）</span></li>
+          <li>李伟 解决了工单 · 11:05 <span class="ph">（公开，含解决说明）</span></li>
+        </ul>
+      </div>
+      <div class="box">
+        <h3>评论 #comment-list</h3>
+        <div class="cmt"><div class="meta">张伟 · 员工 · 09:20</div>已试过重启，仍不行。</div>
+        <div class="cmt internal"><div class="meta">李伟 · 内部备注 · 09:40（仅 agent/manager 渲染）</div>疑似证书过期，转给网络组同事。</div>
+        <div class="cmt"><div class="meta">李伟 · 支持工程师 · 10:58</div>已下发新证书，请重连 VPN。</div>
+        <h3 style="margin-top:10px">添加评论 #comment-form</h3>
+        <div class="field"><span class="label">内容（1–2000 字）#comment-body</span><div class="input" style="min-height:48px">请补充你重连后的报错信息</div></div>
+        <div class="field"><span class="ph"><input type="checkbox" id="comment-internal" disabled> 内部备注（仅支持人员可见）#comment-internal</span></div>
+        <div class="field"><span class="btn">发送 #comment-submit</span></div>
+        <div class="live">#comment-error role="alert"：评论内容不能为空</div>
+      </div>
+    </div>
+  </div>
+  <div class="box" style="margin-top:12px" id="forbidden">
+    <h3>无权限态 #forbidden（员工访问他人工单 / 员工访问工作台与概览）</h3>
+    <div class="empty">你无权访问该工单，或该页面不适用于当前角色。可返回「我的工单」继续查看自己的工单。</div>
+    <div class="ph">不渲染任何操作入口，不做循环重定向。</div>
+  </div>
+</section>
+
+<!-- 5 支持工作台 -->
+<section class="frame" aria-labelledby="wf-wb">
+  <div class="cap"><h2 id="wf-wb">5 · 支持工作台（队列）</h2><span class="tag">#/workbench?status=open&amp;priority=high&amp;sla=near</span><span class="note">agent / manager · 默认 status=open · sort=priority_created</span></div>
+  <div class="nav"><span class="logo">DeskFlow</span><span class="item">我的工单</span><span class="item">新建工单</span><span class="item on">支持工作台</span><span class="item">概览</span><span class="sp"></span><span class="ph">陈敏 · 服务台负责人</span></div>
+  <div class="box" style="margin-bottom:12px">
+    <h3>筛选条 #filters（含 SLA 与受理人）</h3>
+    <div class="row">
+      <div class="col input" style="flex:2 1 180px">搜索 #filter-q</div>
+      <div class="col input">状态 #filter-status ▾（未关闭/新建/处理中/已解决/已关闭）</div>
+      <div class="col input">优先级 #filter-priority ▾</div>
+      <div class="col input">分类 #filter-category ▾</div>
+      <div class="col input">受理人 #filter-assignee ▾（我/未分配/指定人）</div>
+      <div class="col input">SLA #filter-sla ▾（超期/临近/正常）</div>
+      <div class="col input">排序 #sort-select ▾</div>
+    </div>
+    <div class="ph">共 <b>#list-count = total</b> 条（与概览下钻计数同源）</div>
+  </div>
+  <div class="thead"><span>工单号</span><span>标题 / 分类</span><span>状态</span><span>优先级</span><span>SLA</span><span>受理人</span><span>操作</span></div>
+  <div class="trow" data-code="DF-000012">
+    <span class="code">DF-000012</span><span>会议室投屏无法识别笔记本<div class="ph">硬件</div></span>
+    <span><span class="badge new">新建</span></span><span><span class="prio urgent">紧急</span></span>
+    <span><span class="sla breached">超期 · 已超 42 分钟</span></span>
+    <span class="ph">未分配</span>
+    <span class="acts"><span class="btn sm" data-action="claim">受理</span><span class="btn ghost sm" data-action="priority">改优先级</span><span class="btn ghost sm" data-action="assign">指派</span></span>
+  </div>
+  <div class="trow" data-code="DF-000013">
+    <span class="code">DF-000013</span><span>笔记本无法连接公司 VPN<div class="ph">网络与 VPN</div></span>
+    <span><span class="badge prog">处理中</span></span><span><span class="prio high">高</span></span>
+    <span><span class="sla near">临近 · 剩 3 小时 12 分</span></span>
+    <span class="ph">李伟</span>
+    <span class="acts"><span class="btn ghost sm" data-action="open-ticket">查看详情</span><span class="btn ghost sm" data-action="priority">改优先级</span><span class="btn ghost sm" data-action="assign">指派</span></span>
+  </div>
+  <div class="annot"></div>
+  <div class="anno">行内操作成功后：用返回的 ticket 就地更新该行徽章与 SLA，再静默刷新列表与 #list-count。409 时 toast 展示中文原因（如「该工单已被 li.wei 受理」）并刷新该行。</div>
+  <div class="row" style="margin-top:12px">
+    <div class="col box"><h3>空态 #ticket-empty</h3><div class="empty">当前筛选条件下没有匹配的工单，可调整筛选或清空搜索词</div></div>
+    <div class="col box"><h3>行内弹出浮层</h3><p class="ph">改优先级：下拉四选一 + 「保存」；指派：下拉 agent/manager 列表（含「未分配」）+ 「保存」。均以轻量内联面板（行下方展开）实现，Esc 取消，焦点回到触发按钮。</p></div>
+  </div>
+</section>
+
+<!-- 6 概览 -->
+<section class="frame" aria-labelledby="wf-ov">
+  <div class="cap"><h2 id="wf-ov">6 · 概览仪表盘（manager 首页）</h2><span class="tag">#/overview</span><span class="note">口径 scope=open（status != closed）；closed_total 单独给出</span></div>
+  <div class="nav"><span class="logo">DeskFlow</span><span class="item">我的工单</span><span class="item">新建工单</span><span class="item">支持工作台</span><span class="item on">概览</span><span class="sp"></span><span class="ph">陈敏 · 服务台负责人</span></div>
+  <h3>指标卡片 #overview-cards（每张卡是可点击 &lt;a&gt;，带 data-metric 与 data-drill）</h3>
+  <div class="cards">
+    <div class="mcard"><div class="k">未关闭总数</div><div class="v">12</div><div class="drill">下钻 → #/workbench?status=open</div></div>
+    <div class="mcard"><div class="k">已关闭</div><div class="v">5</div><div class="drill">下钻 → #/workbench?status=closed</div></div>
+    <div class="mcard"><div class="k">SLA 已超期</div><div class="v" style="color:var(--danger)">2</div><div class="drill">下钻 → #/workbench?status=open&amp;sla=breached</div></div>
+    <div class="mcard"><div class="k">SLA 临近超期</div><div class="v" style="color:var(--warn)">3</div><div class="drill">下钻 → #/workbench?status=open&amp;sla=near</div></div>
+    <div class="mcard"><div class="k">高优先级未关闭</div><div class="v">4</div><div class="drill">下钻 → #/workbench?status=open&amp;priority=high</div></div>
+    <div class="mcard"><div class="k">平均解决耗时</div><div class="v">6.35<span style="font-size:12px"> 小时</span></div><div class="ph">样本 4 张（resolved_at 非空）</div></div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <div class="col box" style="flex:1 1 240px">
+      <h3>按状态 / 按优先级（条形占比，均带中文标签与数值）</h3>
+      <div class="ph">新建 4 · 处理中 5 · 已解决 3　｜　紧急 2 · 高 4 · 中 4 · 低 2</div>
+      <div class="ph">分类 6 项：账号与权限 3、硬件 2、网络与 VPN 2、软件与许可 2、邮箱与协作 2、其他 1</div>
+    </div>
+    <div class="col box" style="flex:1 1 240px">
+      <h3>近 7 天趋势 #overview-daily</h3>
+      <div class="bars"><span class="b" style="height:30%"></span><span class="b" style="height:55%"></span><span class="b" style="height:20%"></span><span class="b" style="height:70%"></span><span class="b" style="height:45%"></span><span class="b" style="height:60%"></span><span class="b" style="height:35%"></span></div>
+      <div class="axis"><span>25</span><span>26</span><span>27</span><span>28</span><span>29</span><span>30</span><span>31</span></div>
+      <div class="ph">柱=新建，次行标记=已解决；无数据日补 0，桶数恒为 days。图表为纯 CSS 柱，不使用 canvas/外链库。</div>
+    </div>
+  </div>
+  <div class="anno">每张卡片的下钻链接直接跳工作台并复用同一套查询参数；工作台 #list-count 的 total 必须与卡片数值一致（AC-016），任何口径调整只允许改后端同一筛选函数。</div>
+</section>
+
+<!-- 7 窄屏 -->
+<section class="frame" aria-labelledby="wf-narrow">
+  <div class="cap"><h2 id="wf-narrow">7 · 窄屏（≤640px / 375px 校验）表格折行为卡片</h2><span class="note">.ticket-table thead 隐藏，.ticket-row 折卡片，body 无横向滚动</span></div>
+  <div class="row">
+    <div class="mobile">
+      <div class="nav" style="margin-bottom:8px"><span class="logo" style="font-size:11px">DeskFlow</span><span class="sp"></span><span class="ph">☰ 导航折叠</span></div>
+      <div class="input" style="margin-bottom:8px;font-size:11.5px">🔍 搜索工单</div>
+      <div class="input" style="margin-bottom:8px;font-size:11.5px">状态：未关闭 ▾</div>
+      <div class="ph" style="margin-bottom:8px">共 12 条</div>
+      <div class="mcardx">
+        <div class="code" style="font:12px ui-monospace,Consolas,monospace;color:var(--brand)">DF-000012</div>
+        <div style="margin:4px 0">会议室投屏无法识别笔记本</div>
+        <div><span class="badge new">新建</span> <span class="prio urgent">紧急</span> <span class="sla breached">超期 42 分钟</span></div>
+        <dl>
+          <dt>分类</dt><dd>硬件</dd>
+          <dt>受理人</dt><dd>未分配</dd>
+          <dt>更新</dt><dd>2026-01-31 10:24</dd>
+        </dl>
+        <div style="margin-top:6px"><span class="btn sm">受理</span> <span class="btn ghost sm">详情</span></div>
+      </div>
+      <div class="anno" style="font-size:11px">字段名由 CSS content / data-label 提供，不靠颜色区分状态。</div>
+    </div>
+    <div class="col box" style="flex:1 1 260px">
+      <h3>窄屏规则</h3>
+      <ul class="ph" style="margin:0;padding-left:18px">
+        <li>断点：≥1024 桌面三栏；768–1023 平板两栏；&lt;640 单栏卡片。</li>
+        <li>筛选条纵向堆叠，控件高度 ≥40px，便于触控。</li>
+        <li>操作按钮换行左对齐，不做横向滚动容器。</li>
+        <li>长标题/长工单号使用 <code>overflow-wrap:anywhere</code>，避免撑破视口。</li>
+        <li>概览卡片在窄屏按 1 列堆叠，趋势图改为纵向列表（日期 / 新建 / 已解决）。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<p class="foot">线框图轴心：一屏回答一个问题 · 状态与优先级必带中文文字 · 无权限入口不渲染 · 写操作即时反馈并留痕 · 全部文案中文可操作 · 零外部资源。详细令牌与验收口径见 ui-spec.md 与 design-system.json。</p>
+
+</body>
+</html>

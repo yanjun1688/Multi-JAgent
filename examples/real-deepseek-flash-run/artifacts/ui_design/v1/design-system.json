@@ -1,0 +1,243 @@
+{
+  "version": "1.0.0",
+  "project": "DeskFlow 内部 IT 服务台",
+  "source_contract": ["requirements/requirements.json", "product/contracts.md", "product/backlog.json"],
+  "brand": {
+    "name": "DeskFlow",
+    "tagline": "工单自己会说话",
+    "visual_direction": "冷静的工单台账：微暖纸白底 + 深松绿主色 + 铜橙强调色，信息密度高但留白克制；不使用渐变、玻璃拟态或紫色系。",
+    "voice": "中文、直白、可操作：先说发生了什么，再说下一步怎么做。按钮用动词（受理 / 指派 / 解决 / 确认已解决 / 仍有问题）。",
+    "principles": [
+      "一屏回答一个问题，拒绝仪表盘堆砌",
+      "状态与优先级永远「颜色 + 中文文字 + 符号」三重编码",
+      "不可点的入口不渲染，而不是点了才 403",
+      "写操作原地更新卡片 + aria-live 提示，失败保留用户输入",
+      "零外部资源：无 CDN、无外链字体、无第三方库"
+    ]
+  },
+  "colors": {
+    "brand": "#0B5D52",
+    "brandDark": "#08423A",
+    "brandSoft": "#E3F0ED",
+    "accent": "#B4611B",
+    "accentSoft": "#FBEEE2",
+    "canvas": "#F4F5F2",
+    "surface": "#FFFFFF",
+    "surfaceAlt": "#FAFAF8",
+    "ink": "#14202B",
+    "inkSoft": "#3A4A57",
+    "muted": "#5F6F7C",
+    "border": "#D7DFE4",
+    "borderStrong": "#B4C0C8",
+    "success": "#1E7A46",
+    "successSoft": "#E4F2E9",
+    "warning": "#8F5F0B",
+    "warningSoft": "#FBEFD6",
+    "danger": "#B3261E",
+    "dangerSoft": "#FAE6E4",
+    "focus": "#B4611B",
+    "overlay": "rgba(20, 32, 43, 0.55)"
+  },
+  "colorUsage": {
+    "statusBadge": {
+      "new": { "text": "新建", "glyph": "○", "fg": "#14202B", "bg": "#E8EDF0", "border": "#B4C0C8" },
+      "in_progress": { "text": "处理中", "glyph": "◐", "fg": "#0B5D52", "bg": "#E3F0ED", "border": "#0B5D52" },
+      "resolved": { "text": "已解决", "glyph": "✓", "fg": "#1E7A46", "bg": "#E4F2E9", "border": "#1E7A46" },
+      "closed": { "text": "已关闭", "glyph": "■", "fg": "#5F6F7C", "bg": "#F0F2F4", "border": "#B4C0C8" }
+    },
+    "priorityBadge": {
+      "low": { "text": "低", "glyph": "↓", "fg": "#5F6F7C", "bg": "#F0F2F4", "border": "#B4C0C8" },
+      "medium": { "text": "中", "glyph": "=", "fg": "#3A4A57", "bg": "#E8EDF0", "border": "#B4C0C8" },
+      "high": { "text": "高", "glyph": "↑", "fg": "#B4611B", "bg": "#FBEEE2", "border": "#B4611B" },
+      "urgent": { "text": "紧急", "glyph": "▲", "fg": "#B3261E", "bg": "#FAE6E4", "border": "#B3261E" }
+    },
+    "slaRisk": {
+      "ok": { "text": "时限内", "glyph": "·", "fg": "#1E7A46", "bg": "#E4F2E9" },
+      "near": { "text": "临近超期", "glyph": "!", "fg": "#8F5F0B", "bg": "#FBEFD6" },
+      "breached": { "text": "已超期", "glyph": "▲", "fg": "#B3261E", "bg": "#FAE6E4" },
+      "none": { "text": "不计时", "glyph": "–", "fg": "#5F6F7C", "bg": "#F0F2F4" }
+    }
+  },
+  "typography": {
+    "fontFamily": "\"Segoe UI\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+    "monoFamily": "ui-monospace, \"SFMono-Regular\", Consolas, \"Liberation Mono\", monospace",
+    "scale": {
+      "display": { "size": "28px", "lineHeight": "34px", "weight": 700, "use": "概览大数字" },
+      "h1": { "size": "22px", "lineHeight": "30px", "weight": 700, "use": "页面标题" },
+      "h2": { "size": "17px", "lineHeight": "24px", "weight": 600, "use": "卡片/区块标题" },
+      "h3": { "size": "15px", "lineHeight": "22px", "weight": 600, "use": "行内小标题" },
+      "body": { "size": "14px", "lineHeight": "21px", "weight": 400, "use": "正文、表格" },
+      "small": { "size": "13px", "lineHeight": "19px", "weight": 400, "use": "元信息、时间" },
+      "label": { "size": "12px", "lineHeight": "16px", "weight": 600, "use": "表单标签（加字距 .02em）" },
+      "code": { "size": "13px", "lineHeight": "18px", "weight": 600, "use": "工单号 DF-000012（等宽）" }
+    },
+    "constraints": ["最小字号 12px", "中文正文行宽 ≤ 72 字符", "工单号一律等宽且不换行"]
+  },
+  "spacing": {
+    "unit": 4,
+    "scale": { "xs": "4px", "sm": "8px", "md": "12px", "lg": "16px", "xl": "24px", "2xl": "32px", "3xl": "48px" },
+    "layout": { "pageMaxWidth": "1180px", "pagePadding": "24px", "pagePaddingNarrow": "16px", "gridGap": "16px", "fieldGap": "14px" }
+  },
+  "radii": { "sm": "4px", "md": "8px", "lg": "12px", "pill": "999px" },
+  "shadows": {
+    "none": "none",
+    "xs": "0 1px 0 rgba(20, 32, 43, 0.06)",
+    "sm": "0 1px 2px rgba(20, 32, 43, 0.08)",
+    "md": "0 4px 12px rgba(20, 32, 43, 0.10)",
+    "lg": "0 12px 32px rgba(20, 32, 43, 0.18)"
+  },
+  "motion": {
+    "fast": "120ms",
+    "base": "180ms",
+    "slow": "240ms",
+    "easing": "cubic-bezier(0.2, 0, 0, 1)",
+    "rules": [
+      "只动 opacity / transform / background-color，不动布局属性",
+      "toast 进入 180ms 上移淡入，停留 3s 自动消失",
+      "列表筛选后不整体淡入，避免视觉噪声",
+      "prefers-reduced-motion: reduce 时所有 transition/animation 降为 0.01ms"
+    ]
+  },
+  "breakpoints": {
+    "narrow": "≤ 640px（表格折卡片、导航折行）",
+    "tablet": "641px – 900px（筛选条两列、侧栏单列）",
+    "desktop": "≥ 901px（页面最大宽 1180px，筛选条单行）",
+    "minSupported": "375px（无横向滚动）"
+  },
+  "screens": [
+    {
+      "id": "login",
+      "name": "登录",
+      "route": "#/login",
+      "roles": ["public"],
+      "goal": "一个表单完成登录，同时让演示者在 3 秒内知道用哪个账号。",
+      "regions": [
+        { "name": "品牌区", "content": "DeskFlow 字标 + 一句话定位（内部 IT 服务台）+「仅供内部演示」标记" },
+        { "name": "登录表单 #login-form", "content": "#login-username、#login-password、#login-submit" },
+        { "name": "演示账号区 #demo-accounts", "content": "来自 /api/auth/demo-accounts 的账号/口令/角色表格，每行一个「填入」按钮" }
+      ],
+      "states": ["loading（演示账号加载中…）", "ready", "error（#login-error，401 显示「用户名或口令不正确」）", "narrow（上下堆叠，表单优先）"]
+    },
+    {
+      "id": "my-tickets",
+      "name": "我的工单（列表）",
+      "route": "#/my-tickets",
+      "roles": ["employee", "agent", "manager"],
+      "goal": "固定 scope=mine，让提交人一眼看到自己工单的状态、处理人与 SLA 时限。",
+      "regions": [
+        { "name": "页面头", "content": "标题「我的工单」+ 主按钮「新建工单」(#nav-new-ticket) + 计数 #list-count（取 total）" },
+        { "name": "筛选条 #filters", "content": "#filter-q、#filter-status、#filter-category、#sort-select；不渲染 #filter-assignee/#filter-sla（员工无权）" },
+        { "name": "列表 #ticket-list", "content": "表格：工单号 / 标题 / 状态 / 优先级 / 处理人 / SLA / 更新时间 + 行操作「查看」" },
+        { "name": "分页 #pagination", "content": "#page-prev、#page-info（第 X / Y 页，共 N 条）、#page-next" }
+      ],
+      "states": ["data-state=loading", "ready", "empty（#ticket-empty：当前筛选条件下没有匹配的工单，可调整筛选或清空搜索词）", "error（#error-banner + 重试）", "narrow（行折卡片）"]
+    },
+    {
+      "id": "new-ticket",
+      "name": "新建工单（新建）",
+      "route": "#/tickets/new",
+      "roles": ["employee", "agent", "manager"],
+      "goal": "4 个字段、60 秒内提交成功，所有错误就地中文提示。",
+      "regions": [
+        { "name": "页面头", "content": "标题「新建工单」+ 返回「我的工单」文字链" },
+        { "name": "表单 #ticket-form", "content": "#ticket-title（1–120）、#ticket-description（10–4000，带字数计数）、#ticket-category（6 项）、#ticket-priority（默认 medium）、字段级错误位、#ticket-submit" },
+        { "name": "提示区 #ticket-form-error", "content": "aria-live=assertive，汇总服务端 fields" }
+      ],
+      "states": ["ready（默认 medium）", "validating（提交中按钮禁用 + 文案「提交中…」）", "error（400 fields 逐字段就地提示，不创建工单）", "success（跳 #/tickets/{code} + toast「工单已提交，工单号 DF-000012」）"]
+    },
+    {
+      "id": "ticket-detail",
+      "name": "工单详情（详情）",
+      "route": "#/tickets/{code}",
+      "roles": ["requester", "agent", "manager"],
+      "goal": "一页看全：这张工单是什么、卡在哪、谁在处理、SLA 还剩多少、怎么推进。",
+      "regions": [
+        { "name": "详情头 #ticket-detail", "content": "#detail-code（等宽）、标题、#detail-status、#detail-priority、#detail-sla、#detail-assignee、创建/更新时间" },
+        { "name": "描述与结论", "content": "description 原样换行显示；resolved 后展示 resolution_note 卡片（官方结论）" },
+        { "name": "操作栏", "content": "按角色渲染：#action-claim（agent/manager，status=new 且无受理人）、#action-priority、#action-assign（agent/manager）、#action-resolve（in_progress）、#action-close / #action-reopen（仅提交人且 status=resolved）" },
+        { "name": "活动历史 #event-list", "content": "时间线：动作中文标签 + 操作人 + from→to + 时间；内部事件带「内部」标记" },
+        { "name": "评论 #comment-list / #comment-form", "content": "#comment-body、#comment-internal（仅 agent/manager 渲染的开关）、#comment-submit；内部备注卡片左侧粗铜橙边 + 「内部备注」标签" },
+        { "name": "浮层", "content": "解决、重开、改优先级、指派均用内联对话框（role=dialog aria-modal=true），不自造路由" }
+      ],
+      "states": ["loading", "ready", "forbidden（#forbidden：无权访问该工单，无操作入口）", "not-found（工单不存在或工单号有误，返回我的工单）", "closed（全部写操作隐藏，显示「已关闭：终态，不可再修改」）", "error"]
+    },
+    {
+      "id": "workbench",
+      "name": "支持工作台（列表）",
+      "route": "#/workbench?status=&priority=&category=&sla=&assignee=&q=&sort=&page=",
+      "roles": ["agent", "manager"],
+      "goal": "回答「现在该处理谁」，并承载概览的所有下钻。",
+      "regions": [
+        { "name": "页面头", "content": "标题「支持工作台」+ 计数 #list-count + 已生效筛选的「清空筛选」" },
+        { "name": "筛选条 #filters", "content": "全部筛选项：#filter-q、#filter-status（默认 open）、#filter-category、#filter-priority、#filter-assignee（me/unassigned/具体人）、#filter-sla（near/breached/ok）、#sort-select（默认 priority_created）" },
+        { "name": "列表 #ticket-list", "content": "表格：工单号 / 标题 / 状态 / 优先级 / 提交人 / 处理人 / SLA / 更新时间 / 行内 data-action=claim|priority|assign|open-ticket" },
+        { "name": "分页 #pagination", "content": "同上，page_size 默认 20" }
+      ],
+      "states": ["loading", "ready", "empty", "error", "forbidden（employee 直接显示 #forbidden，不循环重定向）", "drill（hash 带查询串时筛选控件回填对应值，计数与概览指标一致）"]
+    },
+    {
+      "id": "overview",
+      "name": "概览仪表盘（总览）",
+      "route": "#/overview?days=",
+      "roles": ["manager"],
+      "goal": "不点开任何工单也能判断队列是否健康，任何数字都能一键下钻。",
+      "regions": [
+        { "name": "页面头", "content": "标题「队列概览」+ 生成时间 + days 选择（7 / 14 / 30）" },
+        { "name": "指标卡 #overview-cards", "content": "每卡含 data-metric 与 data-drill（<a href=\"#/workbench?…\">）：open_total、closed_total、by_status.new/in_progress/resolved、by_priority.*、by_category.*、sla_breached、sla_near、avg_resolve_hours（含 resolved_sample）" },
+        { "name": "趋势 #overview-daily", "content": "纯 CSS 柱状条：每日新建/解决（最多 30 天），下附数据表兜底" }
+      ],
+      "states": ["loading", "ready", "empty（无数据时各指标显示 0 并提示「暂无工单数据，等待第一张工单」）", "error（#error-banner + 重试）", "forbidden（employee 显示 #forbidden）", "narrow（卡片单列、柱状图横向滚动在容器内）"]
+    }
+  ],
+  "components": [
+    { "name": "TopNav", "spec": "#nav 顶栏（56px，surface + 1px border）；左品牌字标，右侧导航项按角色渲染 + 当前用户显示名 + #logout-btn；≤640px 导航折为第二行可换行，"手机"下隐藏字标副标题" },
+    { "name": "Button", "spec": "primary（brand 底/白字，hover brandDark）、secondary（surface + border）、danger（danger 底/白字，仅用于不可逆确认）、ghost（无底、下划线文字链）；高度 36px，≤640px 高度 44px；focus-visible 2px accent 轮廓 + 2px offset" },
+    { "name": "Field", "spec": "label（#label 12px/600）+ 控件（14px，内距 8px×10px，border + radius sm）+ 帮助文字（13px muted）+ 错误文字（13px danger，role=alert）；控件 id 与 label for 严格对应；错误时加 aria-invalid=true 与 aria-describedby" },
+    { "name": "Badge", "spec": "span.badge[data-status|data-priority]，含符号 + 中文文字；12px/600，radius pill，1px 边框，不允许仅靠颜色区分（NFR-005）" },
+    { "name": "SlaPill", "spec": "span.sla[data-risk=ok|near|breached|none]，显示「剩余 3 小时 20 分 · 临近超期」或「已超期 45 分」；文案由前端按 remaining_seconds 格式化，不得重算 risk" },
+    { "name": "TicketTable / TicketRow", "spec": "table 语义；li.ticket-row[data-code] 内含 data-action 按钮；thead 在 ≤640px 隐藏，td 通过 data-label 显示字段名，行呈卡片" },
+    { "name": "FilterBar", "spec": "#filters 内网格，desktop 单行（auto-fit minmax(160px,1fr)），tablet 两列，narrow 单列；输入 240ms 防抖；任何变更重置 page=1 并写回 hash（工作台）" },
+    { "name": "Pagination", "spec": "#pagination；显示「第 1 / 3 页 · 共 47 条」；首末页按钮禁用" },
+    { "name": "CommentItem", "spec": "头像位用姓名首字；公开评论 surface+1px border；内部备注 brandSoft? 否——用 accentSoft 底 + 左侧 3px accent 边 + 「内部备注」标签" },
+    { "name": "EventItem", "spec": "时间线点 + 中文动作（提交工单 / 受理 / 调整优先级 中→高 / 指派给 李伟 / 解决 / 已关闭 / 重开 / 添加评论）+ 操作人 + 相对时间" },
+    { "name": "MetricCard", "spec": "整卡为 <a>；大数字 display + 标题 small muted + 可选一句话口径说明；hover 提边与 shadow.sm；data-metric / data-drill 必备" },
+    { "name": "Dialog", "spec": "role=dialog aria-modal=true aria-labelledby；焦点移入首个控件，Tab 循环，Esc 关闭，关闭后焦点回到触发按钮；用于解决说明、重开原因、改优先级、指派" },
+    { "name": "Toast", "spec": "#toast role=status aria-live=polite；右下角（≤640px 顶部居中）；3s 自动消失；成功「工单已提交，工单号 DF-000012」" },
+    { "name": "ErrorBanner", "spec": "#error-banner role=alert aria-live=assertive；显示接口中文 message + 「重试」按钮，保留用户输入" },
+    { "name": "EmptyState", "spec": ".empty 区块，标题 + 一句下一步建议 + 可选「清空筛选」按钮" },
+    { "name": "ForbiddenBlock", "spec": "#forbidden：说明当前角色无权访问 + 返回角色首页链接，不渲染任何操作入口" }
+  ],
+  "accessibility": {
+    "standard": "WCAG 2.1 AA 主要条款（NFR-005）",
+    "contrast": [
+      "ink #14202B on surface #FFFFFF = 14.6:1",
+      "muted #5F6F7C on surface #FFFFFF = 5.3:1（≥4.5）",
+      "brand #0B5D52 on surface #FFFFFF = 7.7:1；白字 on brand = 6.9:1",
+      "danger #B3261E on surface = 5.9:1；warning #8F5F0B on warningSoft = 4.9:1"
+    ],
+    "notColorOnly": "状态与优先级一律「符号 + 中文文字 + 颜色」，SLA 亦带「临近超期/已超期」文字（NFR-005）",
+    "keyboard": [
+      "Tab 顺序：导航 → 页面主操作 → 筛选条 → 列表 → 分页",
+      "Enter 提交登录 / 工单 / 评论；Esc 关闭对话框或清空搜索框",
+      "所有交互元素为 button/a/input/select，不用 div 冒充按钮",
+      ":focus-visible 统一 2px accent 轮廓 + 2px offset，禁止 outline:none"
+    ],
+    "liveRegions": "#toast（polite）、#error-banner（assertive）、表单错误区（assertive）、字段错误（aria-describedby + role=alert）",
+    "dialogs": "role=dialog + aria-modal + aria-labelledby/aria-describedby；打开时焦点迁移并锁定 Tab；关闭归还焦点",
+    "forms": "每个控件都有可见 <label for>；必填用 required + 文字（非仅 *）；错误同时给颜色、文字与图标；帮助文字用 aria-describedby",
+    "tables": "thead 语义保留；窄屏折卡片时用 data-label 保留字段名；列表容器 aria-live=polite 播报「共 N 条」",
+    "touchTargets": "≤640px 交互控件最小 44×44px，间距 ≥8px",
+    "reducedMotion": "@media (prefers-reduced-motion: reduce) 关闭所有非必要动效",
+    "zoom": "支持 200% 缩放不出现横向滚动（文本用 rem 等价像素，不写死容器宽）"
+  },
+  "domAnchors": {
+    "note": "以下 id/data-* 来自 product/contracts.md §3.2，前端必须保留；本设计未新增或改名。",
+    "global": ["#app", "#nav", "#nav-my-tickets", "#nav-new-ticket", "#nav-workbench", "#nav-overview", "#logout-btn", "#toast", "#error-banner"],
+    "login": ["#login-form", "#login-username", "#login-password", "#login-submit", "#login-error", "#demo-accounts"],
+    "list": ["#filters", "#filter-q", "#filter-status", "#filter-category", "#filter-priority", "#filter-assignee", "#filter-sla", "#sort-select", "#list-count", "#ticket-list", "#ticket-empty", "#pagination", "#page-prev", "#page-next", "#page-info"],
+    "row": ["li.ticket-row[data-code]", "data-action=claim|priority|assign|open-ticket", "span.badge[data-status|data-priority]"],
+    "create": ["#ticket-form", "#ticket-title", "#ticket-description", "#ticket-category", "#ticket-priority", "#ticket-submit", "#ticket-form-error"],
+    "detail": ["#ticket-detail", "#detail-code", "#detail-status", "#detail-priority", "#detail-sla", "#detail-assignee", "#event-list", "#comment-list", "#comment-form", "#comment-body", "#comment-internal", "#comment-submit", "#comment-error", "#action-claim", "#action-resolve", "#action-close", "#action-reopen", "#action-priority", "#action-assign", "#forbidden"],
+    "overview": ["#overview-cards", "data-metric", "data-drill", "#overview-daily"]
+  }
+}

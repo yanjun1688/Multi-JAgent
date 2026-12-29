@@ -6,8 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-StageStatus = Literal["pending", "running", "completed", "failed", "blocked", "interrupted"]
-RunStatus = Literal["queued", "running", "completed", "failed", "interrupted"]
+StageStatus = Literal["pending", "running", "completed", "failed", "blocked", "interrupted", "cancelled"]
+RunStatus = Literal["queued", "running", "completed", "failed", "interrupted", "cancelled"]
 AgentStatus = Literal["completed", "blocked"]
 REWORKABLE_STAGES = ("requirements", "product", "ui_design", "frontend", "backend", "qa", "devops")
 

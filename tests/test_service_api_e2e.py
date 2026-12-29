@@ -153,7 +153,10 @@ def test_demo_delivery_via_http_api_and_resume(make_settings) -> None:
                     "UPDATE runs SET status = 'failed', error = '模拟：DevOps 阶段被中断', finished_at = NULL WHERE id = ?",
                     (run_id,),
                 )
-            resumed = client.post(f"/api/runs/{run_id}/resume")
+            resumed = client.post(
+                f"/api/runs/{run_id}/resume",
+                json={"note": "仅重新执行 DevOps：请部署并确认健康检查，不要改动已完成阶段的产物。"},
+            )
             assert resumed.status_code == 200, resumed.text
             assert resumed.json()["status"] in {"queued", "running"}
             final = _poll_run(client, run_id)
@@ -166,6 +169,9 @@ def test_demo_delivery_via_http_api_and_resume(make_settings) -> None:
             resumed_events = [event for event in final["events"] if event["type"] == "run_resumed"]
             assert len(resumed_events) == 1
             assert resumed_events[0]["data"]["start_stage"] == "devops"
+            note_events = [event for event in final["events"] if event["type"] == "run_resume_note"]
+            assert len(note_events) == 1
+            assert "仅重新执行 DevOps" in note_events[0]["data"]["preview"]
             new_deployment_artifact = next(
                 item for item in final["artifacts"] if item["name"] == "deployment.json"
             )

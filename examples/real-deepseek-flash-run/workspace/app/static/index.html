@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeskFlow 内部 IT 服务台</title>
+  <meta name="description" content="DeskFlow 内部 IT 服务台：提交、检索与跟进 IT 工单，支持人员在统一工作台处理并解决工单。">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
+
+  <div id="app" data-app>
+    <header id="nav" class="topbar" hidden>
+      <div class="topbar__inner">
+        <a class="brand" href="#/" aria-label="DeskFlow 返回首页">
+          <span class="brand__mark" aria-hidden="true">DF</span>
+          <span class="brand__name">DeskFlow</span>
+        </a>
+        <nav class="topnav" aria-label="主导航">
+          <a id="nav-my-tickets" data-nav="my-tickets" class="topnav__link" href="#/my-tickets">我的工单</a>
+          <a id="nav-new-ticket" data-nav="new-ticket" class="topnav__link" href="#/tickets/new">新建工单</a>
+          <a id="nav-workbench" data-nav="workbench" class="topnav__link" href="#/workbench" hidden>支持工作台</a>
+          <a id="nav-overview" data-nav="overview" class="topnav__link" href="#/overview" hidden>队列概览</a>
+        </nav>
+        <div class="topbar__user">
+          <span id="current-user" class="topbar__user-name"></span>
+          <button type="button" id="logout-btn" class="btn btn--ghost btn--onbrand btn--sm">退出</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="error-banner" class="error-banner" role="alert" aria-live="assertive" hidden>
+      <span id="error-banner-text" class="error-banner__text"></span>
+      <span class="error-banner__actions">
+        <button type="button" id="error-banner-retry" class="btn btn--sm btn--ghost btn--ondanger">重试</button>
+        <button type="button" id="error-banner-close" class="btn btn--sm btn--ghost btn--ondanger">关闭</button>
+      </span>
+    </div>
+
+    <main id="main-content" class="main" tabindex="-1">
+      <div id="view" class="view" data-state="loading" aria-busy="true">
+        <p class="state-text">加载中…</p>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite">
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

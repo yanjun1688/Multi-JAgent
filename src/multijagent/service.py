@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from . import __version__
 from .config import Settings
 from .db import Database
 from .models import TaskBrief
@@ -123,6 +125,7 @@ class RunService:
         if background:
             self._spawn(run_id, resume=False, event_sink=event_sink)
             return self.get_run(run_id)
+        self.db.set_worker_pid(run_id, os.getpid())
         self._execute_guarded(run_id, resume=False, event_sink=event_sink)
         return self.get_run(run_id)
 
@@ -132,8 +135,12 @@ class RunService:
         *,
         background: bool = True,
         event_sink: EventSink | None = None,
+        note: str | None = None,
     ) -> dict[str, Any]:
         run = self._require_run(run_id)
+        resume_note = (note or "").strip()
+        if len(resume_note) > 4000:
+            raise ServiceError("恢复说明不能超过 4000 个字符")
         with self._lock:
             if run["provider"] != self.settings.provider:
                 raise ConflictError(
@@ -147,13 +154,34 @@ class RunService:
             self.db.set_run_queued(run_id)
             self.db.add_event(run_id, "run_resume_queued", "收到恢复请求，准备从最早的未完成阶段继续。")
             if background:
-                self._spawn(run_id, resume=True, event_sink=event_sink)
+                self._spawn(run_id, resume=True, event_sink=event_sink, note=resume_note)
                 return self.get_run(run_id)
-        self._execute_guarded(run_id, resume=True, event_sink=event_sink)
+        self.db.set_worker_pid(run_id, os.getpid())
+        self._execute_guarded(run_id, resume=True, event_sink=event_sink, note=resume_note)
         return self.get_run(run_id)
 
     def get_run(self, run_id: str) -> dict[str, Any]:
         return self._require_run(run_id)
+
+    def cancel_run(self, run_id: str) -> dict[str, Any]:
+        """Request cooperative cancellation of a queued/running delivery."""
+        with self._lock:
+            run = self._require_run(run_id)
+            if run["status"] not in {"queued", "running"}:
+                raise ConflictError("只有排队中或运行中的交付可以取消")
+            if not self.db.request_cancel(run_id):
+                raise ConflictError("该运行已经结束，无法取消")
+            self.db.add_event(
+                run_id,
+                "run_cancel_requested",
+                "已收到取消请求：将在当前模型调用或工具执行结束后安全停止。",
+            )
+            if not self._is_active(run_id) and not self.db.worker_alive(run_id):
+                # A record left in running/queued state without a worker in this process.
+                self.db.cancel_active_stage(run_id, "运行已取消")
+                self.db.finish_run(run_id, "cancelled", error="运行已取消（无活动工作线程）")
+                self.db.add_event(run_id, "run_cancelled", "运行已取消。")
+            return self.get_run(run_id)
 
     def list_runs(self, limit: int = 100) -> list[dict[str, Any]]:
         return self.db.list_runs(limit=limit)
@@ -188,10 +216,10 @@ class RunService:
         thread = self._threads.get(run_id)
         return bool(thread is not None and thread.is_alive())
 
-    def _spawn(self, run_id: str, *, resume: bool, event_sink: EventSink | None) -> None:
+    def _spawn(self, run_id: str, *, resume: bool, event_sink: EventSink | None, note: str = "") -> None:
         def target() -> None:
             try:
-                self._execute_guarded(run_id, resume=resume, event_sink=event_sink)
+                self._execute_guarded(run_id, resume=resume, event_sink=event_sink, note=note)
             finally:
                 with self._lock:
                     current = self._threads.get(run_id)
@@ -200,10 +228,13 @@ class RunService:
 
         thread = threading.Thread(target=target, name=f"multi-jagent-{run_id}", daemon=True)
         with self._lock:
+            self.db.set_worker_pid(run_id, os.getpid())
             self._threads[run_id] = thread
         thread.start()
 
-    def _execute_guarded(self, run_id: str, *, resume: bool, event_sink: EventSink | None) -> None:
+    def _execute_guarded(
+        self, run_id: str, *, resume: bool, event_sink: EventSink | None, note: str = ""
+    ) -> None:
         try:
             orchestrator = Orchestrator(
                 self.settings,
@@ -213,7 +244,7 @@ class RunService:
                 deployment_manager=self.deployment_manager,
                 event_sink=event_sink,
             )
-            orchestrator.run(run_id, resume=resume)
+            orchestrator.run(run_id, resume=resume, resume_note=note)
         except Exception as exc:  # noqa: BLE001 - final safety net before a worker thread exits
             run = self.db.get_run(run_id)
             if run is not None and run["status"] not in {"completed", "failed"}:
@@ -233,7 +264,7 @@ class RunService:
     def meta(self) -> dict[str, Any]:
         return {
             "app": "Multi-JAgent",
-            "version": "1.0.0",
+            "version": __version__,
             "provider": self.settings.public_dict(),
             "demo_brief": self.demo_brief().model_dump(),
             "stages": [

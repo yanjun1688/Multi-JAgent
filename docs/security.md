@@ -88,3 +88,40 @@ Multi-JAgent 的定位是**在本地/受控环境中运行的多 Agent 交付编
 4. 密钥管理：由 secret manager 注入短期凭据、日志脱敏、按租户计费与配额。
 5. 供应链：lockfile/哈希、SBOM、镜像扫描与签名、受保护分支与人工审批发布。
 6. 存储与高可用：服务型 DB、队列、备份/恢复演练、可观测性（指标/追踪/审计日志导出）。
+
+---
+
+## v2.0 增补：访问保护、导出、预算与控制的安全语义
+
+### 1. `MULTIJ_ACCESS_TOKEN` 是可选共享访问令牌，不是多用户 RBAC
+
+- 默认空 = 保持原设计：只应绑定回环 `127.0.0.1`。**如果控制台监听任何非回环地址，必须设置强随机 `MULTIJ_ACCESS_TOKEN`。**
+- 开启后，除 `/api/health`、`/api/ready`、`/api/auth/status`、`/api/auth/login` 外，所有 `/api/*`（包括 `/api/meta`、所有 run API、导出、SSE、`/api/docs`）要求 Bearer 或登录 Cookie。健康/就绪公开是负载均衡探针语义；`/openapi.json` 是 FastAPI 默认公开 schema，不含运行数据或密钥。
+- Cookie：`multij_access`，HttpOnly、SameSite=Strict、Path=/、7 天 Max-Age；未设 `Secure`（当前用于本地 HTTP；如终止 TLS 在反代，须在反代加 Secure/HTTPS）。Cookie 直接保存配置的令牌值，与其他会话共享。令牌比较用 `hmac.compare_digest`。
+- `POST /api/auth/login` 把 token 放 JSON body；错误统一 401 “访问令牌不正确”，不返回长度/前缀。没有逐步退避/锁定机制；公网部署需要反代限速、审计与 TLS。
+- 同一令牌适合“单操作者/一个小团队的本机或内网控制台”。它**不提供**用户身份、各用户权限区分、会话撤销列表、令牌轮换、SSO/MFA、多租户隔离；离开回环或多人共享前应改用 OIDC/反代认证并做 RBAC。
+- 前端登录门仅存 UI 状态，令牌由用户输入到 password input，POST 后由服务端 HttpOnly Cookie 持有；不写入 localStorage、meta、数据库、运行事件或错误日志。
+
+### 2. 导出包的排除规则是安全边界
+
+- 交付导出 ZIP 只包含脱敏摘要 + 平台接管且已版本化的产物 + `workspace/` 白名单树。
+- 明确排除：`.env`/`.env.*`（但允许 `.env.example`）、`data/`、`*.db`、`*.log`、`*.pyc`、`__pycache__`、`.pytest_cache`、`.ruff_cache`、`.venv`、`node_modules`、`.git`、符号链接；上限 200MB（超过 413 不返回部分包）。
+- 注意：若模型/运维违反了写入策略并把密钥写进普通源码/README/产物，导出不会识别任意密钥内容。**不要把真实密钥、客户隐私或未授权的生产数据作为 brief 发送给模型或写入工作区。**生成代码可能嵌有演示口令/种子数据，导出前应按业务要求审阅。
+- 导出不包含 SQLite 运行数据库、服务 PID 文件或 runtime 日志；摘要移除 `workspace_path`（改为 `workspace_root:"workspace"`）。但**产物正文/测试报告是真实执行的原始输出**，pytest 警告等可能包含本机解释器/虚拟环境路径；外发前应人工审阅并按需脱敏，不要把它当作自动脱敏工具。
+
+### 3. 取消、预算与恢复不会把未完成当完成
+
+- 取消是协作式的：模型调用进行中无法立即中断 HTTP 请求，但返回后、每个工具执行前都会检查 DB 取消标志；取消 run 的当前阶段标 `cancelled`，不会继续到部署；若之前已部署，`_finish_cancelled` 会尽力 stop。取消事件与阶段状态是审计事实。
+- Token 预算达到上限是硬停止：`_finish_budget_exceeded` 标当前阶段 token_budget 失败、停止已有部署、run `failed`，不进入返工循环，不会伪造部署。可用 `resume --note` 增加预算/修改后从最早未完成阶段继续（累计 Token 不清零）。
+- `worker_pid` 的存活检查依赖同机 PID 语义；跨主机共享 SQLite 或 PID 复用不是支持场景（SQLite+进程内线程仅单机）。重启时只有 owner 已不存在的 run 才被标 interrupted，活着的 worker 不被误伤。
+- 操作者恢复说明 `note` 写入从恢复起点到后续阶段的提示词和审计事件（预览前 300 字符及生效阶段列表），会发送给配置的模型网关；不要在 note 中填写密钥或敏感个人信息。
+
+### 4. 真实运行发现的上下文/提示词风险
+
+- 早期“省略占位符”被模型复制回文件。v2.0 最终实现不在工具历史里改写 assistant tool_call 参数；成功写入的完整工具轮次被替换为 `system` 摘要，失败轮次保持原文可修正。写入层仍拒绝明显占位符（≤1200 字符且含省略标记）作为额外防御。
+- 历史压缩用字符数近似 token 预算，不是模型精确 tokenizer 计量；极端情况下最后一个完整轮次可能仍超预算（为保证 tool protocol 有效），或长文档/混合语言估算有偏差。硬 Token 预算基于网关返回的实际 `usage`（若网关不返回 usage，预算无法精确生效）。
+- 系统/工具返回中来自模型的内容仍可能含提示词注入；工具沙箱与独立门禁降低但不能消除该风险。生成的应用代码和 Docker 配置仍需人工安全审阅；平台没有 SAST/SCA/DAST/OS 级沙箱（见 `docs/product-maturity.md` P0/P1 差距）。
+
+### 5. 新端点暴露面总结
+
+开启访问令牌前，本地 `/api/runs/{id}/export` 与 SSE 与原有 API 同级受回环信任保护。开启后遵循同一 401 校验；导出校验 run 存在后才读取产物；SSE 先 404 再进入流。`/api/auth/login`/`status` 是仅有的匿名 auth 接口；`/api/auth/logout` 自身要求已认证。

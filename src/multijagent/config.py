@@ -23,6 +23,9 @@ class Settings:
     base_url: str = "https://api.deepseek.com/v1"
     model: str = "deepseek-chat"
     temperature: float = 0.2
+    max_output_tokens: int = 8192
+    history_char_budget: int = 120_000
+    max_total_tokens: int = 2_000_000
     max_turns: int = 16
     max_rework_cycles: int = 2
     request_timeout: float = 180.0
@@ -30,6 +33,7 @@ class Settings:
     port: int = 8787
     deploy_host: str = "127.0.0.1"
     deploy_port: int = 8765
+    access_token: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -47,10 +51,14 @@ class Settings:
             "base_url": None if self.is_demo else self.base_url,
             "api_key_configured": bool(self.api_key),
             "temperature": self.temperature,
+            "max_output_tokens": self.max_output_tokens,
+            "history_char_budget": self.history_char_budget,
+            "max_total_tokens": self.max_total_tokens,
             "max_turns": self.max_turns,
             "max_rework_cycles": self.max_rework_cycles,
             "deploy_host": self.deploy_host,
             "deploy_port": self.deploy_port,
+            "auth_required": bool(self.access_token),
             "root": str(self.root),
         }
 
@@ -78,6 +86,17 @@ def _read_float(name: str, default: float) -> float:
         raise ValueError(f"环境变量 {name} 必须是数字，当前值: {raw!r}") from exc
 
 
+def _read_int_alias(names: tuple[str, ...], default: int) -> int:
+    for name in names:
+        raw = os.getenv(name)
+        if raw is not None and raw.strip():
+            try:
+                return int(raw)
+            except ValueError as exc:
+                raise ValueError(f"环境变量 {name} 必须是整数，当前值: {raw!r}") from exc
+    return default
+
+
 def _resolve_dir(root: Path, env_name: str, default: str) -> Path:
     raw = os.getenv(env_name, "").strip() or default
     path = Path(raw).expanduser()
@@ -95,7 +114,13 @@ def load_settings(root: str | Path | None = None) -> Settings:
     base = Path(root or os.getenv("MULTIJ_HOME") or os.getcwd()).expanduser().resolve()
     load_environment(base)
 
-    provider = os.getenv("MULTIJ_PROVIDER", "demo").strip().lower() or "demo"
+    # LLM_* names are the generic DeepSeek/Harness-style configuration. They take
+    # precedence over MULTIJ_* aliases so operators can keep one shared .env.
+    explicit_provider = os.getenv("MULTIJ_PROVIDER", "").strip().lower()
+    llm_configured = any(
+        os.getenv(name, "").strip() for name in ("LLM_API_KEY", "LLM_MODEL_NAME", "LLM_BASE_URL")
+    )
+    provider = explicit_provider or ("openai" if llm_configured else "demo")
     if provider not in {"demo", "openai"}:
         raise ValueError("MULTIJ_PROVIDER 只支持 demo 或 openai")
 
@@ -106,10 +131,30 @@ def load_settings(root: str | Path | None = None) -> Settings:
         data_dir=data_dir,
         runs_dir=runs_dir,
         provider=provider,
-        api_key=os.getenv("MULTIJ_API_KEY", "").strip(),
-        base_url=os.getenv("MULTIJ_BASE_URL", "https://api.deepseek.com/v1").strip().rstrip("/"),
-        model=os.getenv("MULTIJ_MODEL", "deepseek-chat").strip() or "deepseek-chat",
+        api_key=(os.getenv("LLM_API_KEY", "").strip() or os.getenv("MULTIJ_API_KEY", "").strip()),
+        base_url=(
+            os.getenv("LLM_BASE_URL", "").strip()
+            or os.getenv("MULTIJ_BASE_URL", "").strip()
+            or "https://api.deepseek.com/v1"
+        ).rstrip("/"),
+        model=(
+            os.getenv("LLM_MODEL_NAME", "").strip()
+            or os.getenv("MULTIJ_MODEL", "").strip()
+            or "deepseek-chat"
+        ),
         temperature=_read_float("MULTIJ_TEMPERATURE", 0.2),
+        max_output_tokens=max(
+            256,
+            _read_int_alias(("LLM_MAX_OUTPUT_TOKENS", "MULTIJ_MAX_OUTPUT_TOKENS"), 8192),
+        ),
+        history_char_budget=max(
+            20_000,
+            _read_int_alias(("LLM_HISTORY_CHAR_BUDGET", "MULTIJ_HISTORY_CHAR_BUDGET"), 120_000),
+        ),
+        max_total_tokens=max(
+            0,
+            _read_int_alias(("LLM_MAX_TOTAL_TOKENS", "MULTIJ_MAX_TOTAL_TOKENS"), 2_000_000),
+        ),
         max_turns=max(4, _read_int("MULTIJ_MAX_TURNS", 16)),
         max_rework_cycles=max(0, _read_int("MULTIJ_MAX_REWORK_CYCLES", 2)),
         request_timeout=max(5.0, _read_float("MULTIJ_REQUEST_TIMEOUT", 180.0)),
@@ -117,6 +162,7 @@ def load_settings(root: str | Path | None = None) -> Settings:
         port=_read_int("MULTIJ_PORT", 8787),
         deploy_host=os.getenv("MULTIJ_DEPLOY_HOST", "127.0.0.1").strip() or "127.0.0.1",
         deploy_port=_read_int("MULTIJ_DEPLOY_PORT", 8765),
+        access_token=os.getenv("MULTIJ_ACCESS_TOKEN", "").strip(),
     )
     if settings.provider == "openai" and not settings.base_url.startswith(("http://", "https://")):
         raise ValueError("MULTIJ_BASE_URL 必须以 http:// 或 https:// 开头")

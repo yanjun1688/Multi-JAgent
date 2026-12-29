@@ -29,6 +29,7 @@ class OpenAICompatibleProvider(LLMProvider):
         model: str,
         temperature: float = 0.2,
         timeout: float = 180.0,
+        max_tokens: int = 8192,
         max_retries: int = 2,
         client: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
@@ -42,6 +43,7 @@ class OpenAICompatibleProvider(LLMProvider):
         self.model = model
         self.temperature = temperature
         self.timeout = timeout
+        self.max_tokens = max(256, int(max_tokens))
         self.max_retries = max(0, max_retries)
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=timeout)
@@ -58,6 +60,7 @@ class OpenAICompatibleProvider(LLMProvider):
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
             "stream": False,
         }
         if tools:
@@ -77,7 +80,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 raise ProviderError(f"模型服务连接失败: {type(exc).__name__}: {exc}") from exc
 
             if response.status_code in _RETRYABLE_STATUS and attempt < self.max_retries:
-                self._sleep(min(2.0**attempt, 8.0))
+                self._sleep(self._retry_delay(attempt, response))
                 continue
             if response.status_code >= 400:
                 raise self._http_error(response)
@@ -88,14 +91,26 @@ class OpenAICompatibleProvider(LLMProvider):
         return self._parse_response(response)
 
     @staticmethod
+    def _retry_delay(attempt: int, response: httpx.Response) -> float:
+        raw = response.headers.get("retry-after", "").strip()
+        if raw:
+            try:
+                return max(0.0, min(float(raw), 30.0))
+            except ValueError:
+                pass
+        return float(min(2.0**attempt, 8.0))
+
+    @staticmethod
     def _http_error(response: httpx.Response) -> ProviderError:
         detail = response.text[:800].strip()
         if response.status_code == 401:
-            hint = "请检查 MULTIJ_API_KEY 与 MULTIJ_BASE_URL"
+            hint = "请检查 LLM_API_KEY（或 MULTIJ_API_KEY）与 LLM_BASE_URL（或 MULTIJ_BASE_URL）"
         elif response.status_code == 404:
-            hint = "请检查 MULTIJ_BASE_URL 是否包含正确的 API 版本前缀，以及 MULTIJ_MODEL 是否可用"
+            hint = "请检查 LLM_BASE_URL 是否包含正确的 API 版本前缀，以及 LLM_MODEL_NAME 是否可用"
         elif response.status_code == 429:
             hint = "请求被限流，请稍后重试或降低并发"
+        elif response.status_code in {400, 413, 422}:
+            hint = "请求未被模型接受（检查上下文长度、max_tokens 或模型能力）"
         else:
             hint = "模型返回了错误"
         return ProviderError(f"模型服务 HTTP {response.status_code}: {hint}. {detail}")
@@ -140,7 +155,13 @@ class OpenAICompatibleProvider(LLMProvider):
             "completion_tokens": int(usage.get("completion_tokens") or 0),
             "total_tokens": int(usage.get("total_tokens") or 0),
         }
-        return LLMResponse(content=str(content), tool_calls=calls, usage=normalized_usage)
+        return LLMResponse(
+            content=str(content),
+            tool_calls=calls,
+            usage=normalized_usage,
+            reasoning_content=str(message.get("reasoning_content") or ""),
+            finish_reason=str(choices[0].get("finish_reason") or ""),
+        )
 
     def close(self) -> None:
         if self._owns_client:

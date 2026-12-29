@@ -1,0 +1,285 @@
+........F.....F.F..FF.F.......F......FFFFF........                       [100%]
+================================== FAILURES ===================================
+_______________ test_ac_011_comment_appended_and_blank_rejected _______________
+
+clients = <function clients.<locals>._make at 0x00000119872E00E0>
+
+    def test_ac_011_comment_appended_and_blank_rejected(clients):
+        emp, agent = clients(EMPLOYEE), clients(AGENT)
+        ticket = create_ticket(emp, title="评论流程验证")
+        code = ticket["code"]
+    
+        body = "我已经重启过电脑，问题仍然存在。"
+        created = emp.post(f"/api/tickets/{code}/comments", json={"body": body, "is_internal": False})
+        assert created.status_code in (200, 201), created.text[:300]
+    
+        comments = detail_of(emp, code)["comments"]
+        assert comments and comments[-1]["body"] == body, "评论应追加到列表末尾"
+        assert comments[-1]["author"]["display_name"] == "张敏"
+        assert comments[-1]["created_at"]
+        assert comments[-1]["is_internal"] is False
+    
+        blank = agent.post(f"/api/tickets/{code}/comments", json={"body": "   ", "is_internal": False})
+        assert blank.status_code == 400
+        assert "body" in blank.json()["error"]["fields"]
+    
+        overlong = agent.post(
+            f"/api/tickets/{code}/comments", json={"body": "长" * 2001, "is_internal": False}
+        )
+        assert overlong.status_code == 400
+        assert "body" in overlong.json()["error"]["fields"]
+    
+        events = detail_of(agent, code)["events"]
+        assert len(events) >= 2, "评论应写入活动历史"
+>       assert any(body in (e.get("note") or "") for e in events) or len(events) >= 3
+E       AssertionError: assert (False or 2 >= 3)
+E        +  where False = any(<generator object test_ac_011_comment_appended_and_blank_rejected.<locals>.<genexpr> at 0x0000011986106E30>)
+E        +  and   2 = len([{'id': 1, 'ticket_id': 1, 'action': 'created', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}, {'id': 2, 'ticket_id': 1, 'action': 'commented', 'actor': {'id': 1, 'display_name': '张敏', 'role': 'employee'}, ...}])
+
+tests\test_acceptance.py:413: AssertionError
+______________ test_ac_017_demo_accounts_login_and_session_guard ______________
+
+clients = <function clients.<locals>._make at 0x00000119873C2F20>
+
+    def test_ac_017_demo_accounts_login_and_session_guard(clients):
+        anon = clients()
+        accounts = accounts_of(anon.get("/api/auth/demo-accounts").json())
+        roles = {a.get("role") for a in accounts}
+        assert {"employee", "agent", "manager"} <= roles, f"演示账号角色不全: {roles}"
+        assert len(accounts) >= 4, "演示账号至少 1 员工 + 2 工程师 + 1 负责人"
+        assert all(a.get("username") and a.get("password") for a in accounts)
+    
+        # 未登录：接口 401 且带统一错误体
+        unauth = anon.get("/api/tickets")
+        assert unauth.status_code == 401 and "error" in unauth.json()
+        me_resp = anon.get("/api/auth/me")
+        assert me_resp.status_code == 401 and "error" in me_resp.json()
+    
+        # 错误口令：401 + 中文提示
+        bad = anon.post("/api/auth/login", json={"username": EMPLOYEE, "password": "wrong-password"})
+>       assert bad.status_code == 401
+E       assert 400 == 401
+E        +  where 400 = <Response [400 Bad Request]>.status_code
+
+tests\test_acceptance.py:668: AssertionError
+_________ test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data __________
+
+tmp_path = WindowsPath('C:/Users/1/AppData/Local/Temp/pytest-of-1/pytest-4184/test_ac_019_ac_020_bootstrap_n0')
+
+    def test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data(tmp_path):
+        db_path = tmp_path / "nested" / "dir" / "fresh.db"
+        assert not db_path.exists()
+    
+        # AC-019：首次启动自动创建 SQLite 文件（含父目录）、建表、写入演示数据
+        with TestClient(create_app(db_path)) as first:
+            assert db_path.exists(), "首次启动未创建 SQLite 文件"
+            health = first.get("/api/health")
+            assert health.status_code == 200
+            assert health.json().get("status") == "ok"
+            login(first, EMPLOYEE)
+            ticket = create_ticket(first, title="重启后应保留的工单")
+            code = ticket["code"]
+    
+        # AC-020：重启后的进程（新 app 实例、同一 SQLite 文件）读取到一致数据
+        with TestClient(create_app(db_path)) as second:
+            login(second, AGENT)
+            assert second.post(f"/api/tickets/{code}/claim").status_code == 200
+            assert second.post(
+                f"/api/tickets/{code}/comments", json={"body": "重启后追加的评论", "is_internal": False}
+            ).status_code in (200, 201)
+            assert second.post(
+                f"/api/tickets/{code}/resolve", json={"resolution_note": "重启后完成解决并验证"}
+            ).status_code == 200
+    
+        with TestClient(create_app(db_path)) as third:
+            login(third, EMPLOYEE)
+            payload = detail_of(third, code)
+            detail = payload["ticket"]
+            assert detail["status"] == "resolved"
+            assert detail["first_response_at"] and detail["resolved_at"]
+            assert detail["resolution_note"] == "重启后完成解决并验证"
+            assert [c["body"] for c in payload["comments"]] == ["重启后追加的评论"]
+            assert len(payload["events"]) >= 3
+            assert detail["created_at"] == ticket["created_at"], "创建时间在重启后发生变化"
+    
+>           staff = users_of(third.get("/api/users").json())
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_acceptance.py:766: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+payload = {'error': {'code': 'FORBIDDEN', 'message': '只有支持工程师或服务台负责人可以执行该操作', 'fields': {}}}
+
+    def users_of(payload) -> list:
+        """兼容 {users:[...]} / {items:[...]} / [...] 三种写法。"""
+        if isinstance(payload, list):
+            return payload
+        for key in ("users", "items"):
+            if isinstance(payload.get(key), list):
+                return payload[key]
+>       raise AssertionError(f"无法从响应中解析用户列表，实际键：{sorted(payload)}")
+E       AssertionError: 无法从响应中解析用户列表，实际键：['error']
+
+tests\test_acceptance.py:43: AssertionError
+_____________ test_login_demo_accounts_session_cookie_and_logout ______________
+
+clients = <function clients.<locals>._make at 0x0000011987208720>
+
+    def test_login_demo_accounts_session_cookie_and_logout(clients):
+        anon = clients()
+        payload = ok(anon.get("/api/auth/demo-accounts"), (200,))
+        accounts = payload.get("accounts") or payload.get("items") or []
+        assert len(accounts) == 5, f"演示账号应为 5 个，实际 {len(accounts)}"
+        assert {a["role"] for a in accounts} == {"employee", "agent", "manager"}
+        assert sum(1 for a in accounts if a["role"] == "agent") >= 2
+        assert all(a.get("username") and a.get("password") for a in accounts)
+    
+        wrong = anon.post("/api/auth/login", json={"username": EMPLOYEE, "password": "wrong-password"})
+>       assert wrong.status_code == 401
+E       assert 400 == 401
+E        +  where 400 = <Response [400 Bad Request]>.status_code
+
+tests\test_api.py:76: AssertionError
+_________________ test_passwords_are_hashed_and_never_echoed __________________
+
+clients = <function clients.<locals>._make at 0x000001198607F420>
+db_file = WindowsPath('C:/Users/1/AppData/Local/Temp/pytest-of-1/pytest-4184/test_passwords_are_hashed_and_0/deskflow_test.db')
+
+    def test_passwords_are_hashed_and_never_echoed(clients, db_file):
+        conn = sqlite3.connect(str(db_file), timeout=15.0)
+>       rows = conn.execute("SELECT username, password_hash FROM users").fetchall()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       sqlite3.OperationalError: no such table: users
+
+tests\test_api.py:100: OperationalError
+_______________ test_create_ticket_field_validation_returns_400 _______________
+
+clients = <function clients.<locals>._make at 0x0000011987516480>
+
+    def test_create_ticket_field_validation_returns_400(clients):
+        emp = clients(EMPLOYEE)
+        cases = [
+            ({"title": "", "description": SAMPLE_DESC, "category": "硬件", "priority": "low"}, "title"),
+            ({"title": "标" * 121, "description": SAMPLE_DESC, "category": "硬件", "priority": "low"}, "title"),
+            ({"title": "路由器无法上网", "description": "太短", "category": "硬件", "priority": "low"}, "description"),
+            ({"title": "路由器无法上网", "description": SAMPLE_DESC, "category": "餐饮报销", "priority": "low"}, "category"),
+            ({"title": "路由器无法上网", "description": SAMPLE_DESC, "category": "硬件", "priority": "critical"}, "priority"),
+            ({"description": SAMPLE_DESC, "category": "硬件", "priority": "low"}, "title"),
+        ]
+        for payload, field in cases:
+            resp = emp.post("/api/tickets", json=payload)
+>           assert resp.status_code == 400, f"{field} 非法应返回 400，实际 {resp.status_code}: {resp.text[:200]}"
+E           AssertionError: title 非法应返回 400，实际 201: {"ticket":{"id":1,"code":"DF-000001","title":"","category":"硬件","priority":"low","status":"new","requester":{"id":1,"display_name":"张敏","role":"employee"},"requester_name":"张敏","assignee":null,"assign
+E           assert 201 == 400
+E            +  where 201 = <Response [201 Created]>.status_code
+
+tests\test_api.py:164: AssertionError
+___________ test_priority_change_is_staff_only_and_recalculates_sla ___________
+
+clients = <function clients.<locals>._make at 0x00000119873C2B60>
+
+    def test_priority_change_is_staff_only_and_recalculates_sla(clients):
+        emp = clients(EMPLOYEE)
+        code = create_ticket(emp, title="VPN 网关持续超时", priority="low")["code"]
+        assert emp.post(f"/api/tickets/{code}/priority", json={"priority": "urgent"}).status_code == 403
+    
+        agent = clients(AGENT)
+        invalid = agent.post(f"/api/tickets/{code}/priority", json={"priority": "blocker"})
+        assert invalid.status_code == 400 and "priority" in invalid.json()["error"]["fields"]
+    
+        missing = agent.post(f"/api/tickets/{code}/priority", json={})
+>       assert missing.status_code == 400 and "priority" in missing.json()["error"]["fields"]
+E       assert (500 == 400)
+E        +  where 500 = <Response [500 Internal Server Error]>.status_code
+
+tests\test_api.py:400: AssertionError
+________________________ test_probe_ticket_title_empty ________________________
+
+clients = <function clients.<locals>._make at 0x0000011987726FC0>
+
+    def test_probe_ticket_title_empty(clients):
+        emp = clients(EMPLOYEE)
+        resp = emp.post("/api/tickets", json={
+            "title": "", "description": SAMPLE_DESC, "category": "硬件", "priority": "low",
+        })
+>       raise AssertionError(f"PROBE ticket_empty -> {resp.status_code} {resp.text[:300]}")
+E       AssertionError: PROBE ticket_empty -> 400 {"error":{"code":"VALIDATION_ERROR","message":"标题不能为空","fields":{"title":"标题不能为空"}}}
+
+tests\test_probe_tmp.py:13: AssertionError
+_________________________ test_probe_priority_invalid _________________________
+
+clients = <function clients.<locals>._make at 0x000001198764AFC0>
+
+    def test_probe_priority_invalid(clients):
+        emp = clients(EMPLOYEE)
+        agent = clients(AGENT)
+        code = create_ticket(emp)["code"]
+        resp = agent.post(f"/api/tickets/{code}/priority", json={"priority": "blocker"})
+>       raise AssertionError(f"PROBE priority_invalid -> {resp.status_code} {resp.text[:300]}")
+E       AssertionError: PROBE priority_invalid -> 400 {"error":{"code":"VALIDATION_ERROR","message":"请选择有效的优先级","fields":{"priority":"请选择有效的优先级"}}}
+
+tests\test_probe_tmp.py:21: AssertionError
+_______________________ test_probe_login_wrong_password _______________________
+
+clients = <function clients.<locals>._make at 0x00000119872D6B60>
+
+    def test_probe_login_wrong_password(clients):
+        anon = clients()
+        resp = anon.post("/api/auth/login", json={"username": EMPLOYEE, "password": "wrong-password"})
+>       raise AssertionError(f"PROBE login_wrong -> {resp.status_code} {resp.text[:300]}")
+E       AssertionError: PROBE login_wrong -> 400 {"error":{"code":"INVALID_CREDENTIALS","message":"用户名或密码不正确","fields":{"username":"用户名或密码不正确","password":"用户名或密码不正确"}}}
+
+tests\test_probe_tmp.py:27: AssertionError
+__________________________ test_probe_comment_events __________________________
+
+clients = <function clients.<locals>._make at 0x0000011987727560>
+
+    def test_probe_comment_events(clients):
+        emp = clients(EMPLOYEE)
+        agent = clients(AGENT)
+        code = create_ticket(emp)["code"]
+        first = emp.post(f"/api/tickets/{code}/comments", json={"body": "员工补充说明第一条"})
+        second = agent.post(f"/api/tickets/{code}/comments", json={"body": "工程师回复说明第二条"})
+        detail = emp.get(f"/api/tickets/{code}").json()
+        summary = [(e.get("action"), e.get("actor", {}).get("display_name")) for e in detail["events"]]
+>       raise AssertionError(
+            f"PROBE comments -> first={first.status_code} second={second.status_code} "
+            f"events={summary} comments={len(detail['comments'])}"
+        )
+E       AssertionError: PROBE comments -> first=201 second=201 events=[('created', '张敏'), ('commented', '张敏'), ('commented', '李伟')] comments=2
+
+tests\test_probe_tmp.py:38: AssertionError
+__________________________ test_probe_users_endpoint __________________________
+
+clients = <function clients.<locals>._make at 0x00000119876E4A40>
+
+    def test_probe_users_endpoint(clients):
+        anon = clients()
+        emp = clients(EMPLOYEE)
+        a = anon.get("/api/users")
+        e = emp.get("/api/users")
+>       raise AssertionError(
+            f"PROBE users -> anon={a.status_code} {a.text[:150]} | emp={e.status_code} {e.text[:150]} | pw={DEMO_PASSWORD}"
+        )
+E       AssertionError: PROBE users -> anon=401 {"error":{"code":"UNAUTHENTICATED","message":"请先登录后再访问","fields":{}}} | emp=403 {"error":{"code":"FORBIDDEN","message":"只有支持工程师或服务台负责人可以执行该操作","fields":{}}} | pw=deskflow123
+
+tests\test_probe_tmp.py:49: AssertionError
+============================== warnings summary ===============================
+..\..\..\.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\Project\Multi-JAgent\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests\test_acceptance.py::test_ac_011_comment_appended_and_blank_rejected
+FAILED tests\test_acceptance.py::test_ac_017_demo_accounts_login_and_session_guard
+FAILED tests\test_acceptance.py::test_ac_019_ac_020_bootstrap_new_db_and_restart_keeps_data
+FAILED tests\test_api.py::test_login_demo_accounts_session_cookie_and_logout
+FAILED tests\test_api.py::test_passwords_are_hashed_and_never_echoed - sqlite...
+FAILED tests\test_api.py::test_create_ticket_field_validation_returns_400 - A...
+FAILED tests\test_api.py::test_priority_change_is_staff_only_and_recalculates_sla
+FAILED tests\test_probe_tmp.py::test_probe_ticket_title_empty - AssertionErro...
+FAILED tests\test_probe_tmp.py::test_probe_priority_invalid - AssertionError:...
+FAILED tests\test_probe_tmp.py::test_probe_login_wrong_password - AssertionEr...
+FAILED tests\test_probe_tmp.py::test_probe_comment_events - AssertionError: P...
+FAILED tests\test_probe_tmp.py::test_probe_users_endpoint - AssertionError: P...

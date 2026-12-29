@@ -136,6 +136,7 @@ def test_dashboard_assets_are_self_contained_and_safe(settings) -> None:
         assert "/api/meta" not in home.text
         meta = client.get("/api/meta").json()
         assert meta["app"] == "Multi-JAgent"
+        assert meta["version"] == "2.0.0"
         assert meta["provider"]["provider"] == "demo"
         assert len(meta["stages"]) == 7
         assert all(stage["tools"] and stage["deliverables"] for stage in meta["stages"])

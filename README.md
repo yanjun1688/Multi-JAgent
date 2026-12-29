@@ -1,16 +1,47 @@
-# Multi-JAgent
+# Multi-JAgent 2.0
 
-**七个专家角色，一条可审计的交付流水线。** 从一句需求出发，依次经过需求分析 → 产品规划 → UI 设计 → 前端开发 → 后端开发 → 测试验证 → 运维部署，最终交付一个**真实运行、真实测试、真实部署**的软件，而不是一组看起来合理的文档。
+**七个专家角色，一条可审计、可控制、可恢复、可导出的真实交付流水线。** 从一句需求出发，依次经过需求分析 → 产品规划 → UI 设计 → 前端开发 → 后端开发 → 测试验证 → 运维部署，交付一个**真实运行、真实测试、真实部署**的软件，而不是一组看起来合理的文档。
 
 - 控制台（当前本机会话）：<http://127.0.0.1:8787>
 - 示例应用 DeskFlow（当前本机会话）：<http://127.0.0.1:8765>
-- 项目位置：`D:\Project\Multi-JAgent`（Python 3.11+；已在本机创建 `.venv` 并跑通）
+- 项目位置：`D:\Project\Multi-JAgent`（Python 3.11+；`.venv` 已创建）
+- 当前 `.env` 已配置 DeepSeek 兼容网关 `deepseek-flash`；**默认运行真实模型会消耗 Token**（Key 只存在被 `.gitignore` 忽略的 `.env`，不提交、不显示、不写入数据库/日志）
 
 ![Multi-JAgent 交付指挥台](docs/screenshots/dashboard-overview.png)
 
+> **2.0.0 是产品加固版本**：真实模型网关与预算、上下文治理、协作式取消、SSE 实时事件、交付包导出、可选访问保护、归属感知的恢复、领域通用化提示词，以及从一次真实 `deepseek-flash` 长跑中修复的事故和回归测试。详见 [CHANGELOG](CHANGELOG.md)、[架构说明](docs/architecture.md)、[安全边界](docs/security.md)、[产品成熟度对标](docs/product-maturity.md)。
+
 ---
 
-## 1. 已经真实跑通的示例
+## 1. 已经真实跑通的两种运行
+
+### 1.1 真实 deepseek-flash 端到端验证（操作者协助收敛）
+
+| 项目 | 实测结果 |
+| --- | --- |
+| 任务 | DeskFlow 内部 IT 服务台（内置 demo brief） |
+| 运行 id | `run-20261229-152613-3bb0d3` |
+| 时间 | 2026-12-29 23:26:13 → 2026-12-30 00:49:53（Asia/Shanghai，约 83 分 40 秒；含多次恢复与等待） |
+| 模型 | `deepseek-flash` · `https://api.deepseek.com` · `LLM_*` 配置 · OpenAI 兼容工具调用 |
+| 结果 | **completed，7/7 阶段全部通过独立门禁** |
+| 门禁 | 40/40 项通过（7 + 6 + 6 + 5 + 4 + 5 + 7） |
+| 阶段尝试 | 需求 1、产品 1、UI 2（JSON 返工）、前端 4、后端 10、QA 3、运维 2；长程真实模型与平台缺陷导致了大量重试，全程保留尝试/门禁/返工审计 |
+| QA 测试 | **47 passed / 0 failed / 0 errors / 0 skipped**（真实 pytest，约 22 秒；最终在 `artifacts/qa/v3/`） |
+| 产物 | 13 个最新产物；所有版本（UI v1/v2、QA v1/v2/v3、DevOps v1/v2 等）都在导出 zip 与 `examples/real-deepseek-flash-run/artifacts/` |
+| 审计 | 781 条事件（工具调用、门禁、尝试、返工、恢复、上下文压缩、平台修复后恢复说明） |
+| 部署 | `http://127.0.0.1:8766` healthy；平台必需冒烟 health/homepage/openapi 通过；生成应用的 `deploy/smoke_test.py` **6/6 通过**。旧 DeskFlow 的 `/api/tickets` 业务形状探针被标为 optional，鉴权应用返回 401 不阻塞 |
+| Token 消耗 | **input 11,822,859 / output 1,262,648（合计 13,085,507）**，包含所有恢复、返工、重试；这是真金白银的网关消耗，按 DeepSeek 定价计费 |
+| 可复核快照 | [`examples/real-deepseek-flash-run/`](examples/real-deepseek-flash-run/README.md)（脱敏摘要、全部版本产物、交付源码、测试）；本机原始运行在 `runs/run-20261229-152613-3bb0d3/`，导出包在 `exports/run-20261229-152613-3bb0d3-delivery.zip`（ignored） |
+
+> **重要披露：这不是一次零干预的全自动首跑。** 真实模型生成了绝大部分代码/文档/测试，但本次验证中操作者多次用 `resume --note` 注入 QA 反馈并调高/调整 LLM 限制（最终输出上限 131072、临时总预算 15,000,000、45 turns、600s timeout）；在 QA 指出失败后，操作者直接修复了 4 个具体生成缺陷/测试夹具（错误口令 401、评论活动事件 `note`、`seed=False` 演示账号目录为空、`test_passwords...` 的 fixture 先初始化 DB），清理了一个 QA 临时探针，并在平台旧部署冒烟误报触发错误返工后恢复了已完成阶段的状态。平台根因（上下文压缩设计、部署可选冒烟探针）已修复并加测试；运行的全部事件与操作者恢复说明都在审计里可查。请不要把本结果宣称为“无人干预一次通过”。
+
+> 真实运行耗时长、消耗 Token 高：这个任务产生了大量上游文档/代码与多轮模型读取，`deepseek-flash` 在本任务消耗了约 1308 万 input+output Token。建议按预算使用并在开始前设置可接受的 `LLM_MAX_TOTAL_TOKENS`。运行过程、失败修复与经验见 [产品成熟度对标](docs/product-maturity.md) 与 [CHANGELOG](CHANGELOG.md)。
+
+![真实 deepseek-flash 交付运行](docs/screenshots/real-run-dashboard.png)
+
+真实运行生成的 DeskFlow 应用登录页与工单页（本地演示账号）：[登录页](docs/screenshots/real-app-login.png) · [登录后我的工单](docs/screenshots/real-app-tickets.png)。该应用已自带本地会话鉴权、5 个演示账号、角色权限、SLA 与内部备注语义。
+
+### 1.2 离线 Demo 参考交付（v1.0 的确定性基准）
 
 | 项目 | 实测结果 |
 | --- | --- |
@@ -22,135 +53,179 @@
 | 自动化测试 | **46 通过 / 46 总计**，失败 0、错误 0、跳过 0；8.52 秒；由平台在子进程中真实运行 pytest 并解析 JUnit |
 | 产物 | 13 个版本化证据产物（需求 2、产品 3、UI 3、QA 4、部署 1） |
 | 审计事件 | 51 条（阶段、工具调用、门禁、返工/完成、部署） |
-| 真实部署 | uvicorn 监听 `http://127.0.0.1:8765`，pid 15732；健康、首页、OpenAPI、tickets、stats **5/5 冒烟通过** |
-| 根项目测试 | **25 通过**（22 单元/静态 + 3 集成；集成测试真实执行完整流水线、真实 pytest、uvicorn 部署、重跑与恢复） |
+| 真实部署 | uvicorn 监听 `http://127.0.0.1:8765`；健康、首页、OpenAPI、tickets、stats **5/5 冒烟通过** |
+| 当时根项目测试 | 25 通过（v2 已扩充，最新结果见第 9 节） |
 | 浏览器实机走查 | Playwright + Chrome：控制台与 DeskFlow 的新建、流转、评论、搜索、我的请求、产物预览；控制台 0 错误；375/390px 无横向溢出 |
 
-> 本机当前可直接打开控制台与示例应用（若机器/会话已重启，按下面“快速开始”重新启动即可；重启后本地部署不会自动恢复，但运行记录与产物都在，可在控制台一键恢复）。
-> 完整可复核副本在 [`examples/sample-run/`](examples/sample-run/)，包括 13 个产物、源码、`run-summary.json` 与测试报告。
+完整可复核副本在 [`examples/sample-run/`](examples/sample-run/)，包括 13 个产物、源码、`run-summary.json` 与测试报告。
 
-![DeskFlow 总览](docs/screenshots/deskflow-overview.png)
-
-**关于 Demo Provider（如实说明）**：上面的示例使用内置 `demo` 引擎，角色“决策”是预先编排的工具调用序列，不调用外部大模型、不消耗 Token。但它**没有绕过任何平台组件**：仍然走同一个 Agent 工具循环、角色权限、独立门禁、真实 `pytest` 子进程、真实 `uvicorn` 部署与 HTTP 健康冒烟，报告和统计全部来自真实执行。要交付任意自己的需求，请配置真实 OpenAI 兼容 Provider（见第 3 节）；当前环境没有可用第三方 Key，因此真实第三方调用未在本机执行，仅通过 Mock 传输层测试了协议适配。
+**关于 Demo Provider（如实说明）**：Demo 的“角色决策”是预先编排的工具调用序列，不调用外部大模型、不消耗 Token；但它**没有绕过任何平台组件**：仍走同一个 Agent 工具循环、角色权限、独立门禁、真实 `pytest` 子进程、真实 `uvicorn` 部署与 HTTP 健康冒烟。它用于离线回归与快速体验；任意真实需求或更完整交付请看真实模型运行。
 
 ---
 
-## 2. 快速开始
+## 2. v2.0 新增能力（可操作的产品面）
+
+| 能力 | 使用方式 | 说明 |
+| --- | --- | --- |
+| 真实模型配置 | `.env` 的 `LLM_API_KEY` / `LLM_MODEL_NAME` / `LLM_BASE_URL` | 兼容旧 `MULTIJ_*`；未显式设置 Provider 时存在 `LLM_*` 自动选 `openai`；`doctor --live` 只读探测 `/models` |
+| 上下文治理 | `LLM_HISTORY_CHAR_BUDGET` | 成功写文件的完整工具轮次替换为路径/长度摘要；超预算丢弃最旧完整轮次；失败写入原样保留；不向模型提供伪工具参数；`context_compacted` 事件审计 |
+| Token 治理 | `LLM_MAX_OUTPUT_TOKENS` / `LLM_MAX_TOTAL_TOKENS` | 输出上限与截断提示；运行累计硬预算，达限立即失败（不返工、不部署）；预算由网关 `usage` 累计 |
+| 取消 | 控制台「取消运行」、`POST /api/runs/{id}/cancel`、`multijagent cancel RUN_ID` | 协作式取消（模型返回/工具执行前检查），停止已有部署，标 `cancelled`；可 `resume` 继续 |
+| 恢复说明 | `resume RUN_ID --note "..."` / `POST /api/runs/{id}/resume` `{note}` | 注入从恢复起点到后续待执行阶段的操作者说明；用于 QA 反馈/文件损坏等事故恢复（≤4000 字） |
+| 实时事件 | `GET /api/runs/{id}/events/stream` | SSE + 前端 180ms 去抖刷新；1.4s 轮询兜底；断线自动重连；终态 `stream_end` |
+| 交付导出 | 控制台「导出交付包」、`multijagent export RUN_ID`、`GET /api/runs/{id}/export` | zip 内含脱敏摘要、全部版本产物、交付工作区；排除 `.env`、DB、日志、缓存等 |
+| 访问保护 | `MULTIJ_ACCESS_TOKEN` | 可选；开启后 API 需 Bearer 或 HttpOnly+SameSite=Strict 登录 Cookie；控制台有登录门与退出；健康/就绪探针公开 |
+| 恢复归属 | `runs.worker_pid` | 启动时仅中断 owner 已死的运行；CLI 长跑中打开新控制台不会误标 interrupted |
+| 领域通用化 | 任意 brief / `contracts.md` | 前端/后端/QA/DevOps 提示词实现“本次契约”，不再硬编码 DeskFlow 业务；仅平台入口契约保持固定 |
+| 质量护栏 | `scripts/browser_smoke.py`、测试 | Playwright 可选实机走查；v2 新测试覆盖取消/恢复/导出/鉴权/SSE/预算/压缩事故；`ruff`、`compileall`、`node --check` |
+
+**v2 的真实事故与修复**：长跑中模型曾把第一版压缩占位符写入 `app/main.py`，且反复复用被省略的写入参数。最终实现不再修改 assistant 工具调用参数（避免任何“可复制的假内容”）；成功写入的完整轮次替换为 `system` 摘要，失败轮次保持原文；写入层还会拒绝明显占位符。真实运行在修复后继续完成，相关过程详见 [CHANGELOG](CHANGELOG.md) 与架构文档 13.1。
+
+---
+
+## 3. 快速开始
 
 ### 环境要求
 
 - Python 3.11 及以上（本机验证：3.11.9）
 - 可选：Node.js 18+（只用于 `node --check` 的 JS 语法检查；运行不依赖前端构建）
-- 可选：Docker Desktop（容器化；本机 Docker daemon 未启动，见第 8 节）
-- 首次安装依赖需要访问 PyPI；示例运行本身**完全离线**（无 CDN、无远程字体、无外部服务）
-
-### 一条命令跑通示例
-
-在 PowerShell 中：
+- 可选：Docker Desktop（本机 Docker daemon 未启动；Compose 静态检查通过，镜像构建由 CI 覆盖）
+- 首次安装依赖需要访问 PyPI；Demo 示例运行本身**完全离线**（无 CDN、无远程字体、无外部服务）
 
 ```powershell
 Set-Location D:\Project\Multi-JAgent
-
 # 首次：创建虚拟环境并安装（含开发工具）
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-
-# 运行内置示例：7 个角色 → 真实测试 → 本地部署
-.\.venv\Scripts\python.exe -m multijagent run --demo
 ```
 
-或者用脚本（会自动创建缺失的 venv 并设置 UTF-8）：
+### 三种运行方式
+
+**A. 免费离线 Demo（使用内置 Demo 引擎，约 11–15 秒）**
 
 ```powershell
-.\scripts\demo.ps1                 # 默认首选端口 8765（被占用时自动避让）
-.\scripts\demo.ps1 -Port 0         # 自动选择空闲端口
+# 当前 .env 是 openai；显式 --provider demo 覆盖为离线 Demo
+.\.venv\Scripts\python.exe -m multijagent run --demo --provider demo --port 0
+# 或临时设置环境变量（同样会覆盖 .env）
+$env:MULTIJ_PROVIDER='demo'; .\.venv\Scripts\python.exe -m multijagent run --demo --port 0; Remove-Item Env:MULTIJ_PROVIDER
 ```
 
-macOS / Linux：
+脚本：`.\scripts\demo.ps1 -Port 0` / `./scripts/demo.sh`（它们会读取当前 `.env`；如果 `.env` 是 openai，则走真实模型，除非显式覆盖 Provider）。成功时末尾打印运行摘要、已部署应用的 URL、端口、pid、冒烟结果与运行目录；应用默认继续在后台运行。
 
-```bash
-cd /path/to/Multi-JAgent
-python3 -m venv .venv
-./scripts/demo.sh                  # 或 .venv/bin/python -m multijagent run --demo
-```
-
-成功时末尾会打印运行摘要、已部署应用的 URL、端口、pid、冒烟结果与运行目录。示例约需 11–15 秒；结束后应用默认继续在后台运行。
-
-### 启动控制台
+**B. 真实 deepseek-flash（当前 `.env` 的默认）**
 
 ```powershell
-.\.venv\Scripts\python.exe -m multijagent dashboard --port 8787
-# 打开 http://127.0.0.1:8787
-```
-
-控制台功能：总览指标与最近的交付、发起新交付（演示预设 / 自定义需求）、运行列表、七阶段运行详情、逐项门禁、产物 Markdown/源码/HTML 沙箱预览、复制下载、审计事件、角色矩阵、系统配置与接入指南。运行中每 1.4 秒自动刷新。
-
-> 控制台只绑定 `127.0.0.1`，没有登录鉴权，不要直接暴露公网。详见 [docs/security.md](docs/security.md)。
-
-### 查看示例应用
-
-- 总览：<http://127.0.0.1:8765>
-- API 文档：<http://127.0.0.1:8765/api/docs>
-- 冒烟脚本：`.\.venv\Scripts\python.exe runs\<run_id>\workspace\deploy\smoke_test.py --base-url http://127.0.0.1:8765`
-- 停止托管的本地实例：`.\.venv\Scripts\python.exe -m multijagent stop <run_id>`
-
-### 一键验证项目自身
-
-```powershell
-.\scripts\verify.ps1
-# 等价于：ruff check src tests → compileall → node --check ×2 → pytest（25 个用例）
-```
-
-演示/示例工程的 46 个测试可在交付后的工作区独立运行：
-
-```powershell
-Set-Location runs\run-20261229-150437-88f4d3\workspace
-..\..\..\.venv\Scripts\python.exe -m pytest tests -q
-```
-
-（也可以进入 [`examples/sample-run/workspace`](examples/sample-run/workspace) 按其 README 单独创建环境运行。）
-
----
-
-## 3. 接入真实 LLM（任意 OpenAI 兼容网关）
-
-真实 Provider 的默认配置面向 DeepSeek 的 OpenAI 兼容接口，但**不限于 DeepSeek**：DeepSeek、OpenAI、OpenRouter、Ollama、vLLM 等任何实现 `/chat/completions` + function calling 的网关都可用。
-
-```powershell
-Copy-Item .env.example .env
-# 编辑 .env：
-# MULTIJ_PROVIDER=openai
-# MULTIJ_BASE_URL=https://api.deepseek.com/v1
-# MULTIJ_MODEL=deepseek-chat
-# MULTIJ_API_KEY=你的密钥
-.\.venv\Scripts\python.exe -m multijagent doctor
+.\.venv\Scripts\python.exe -m multijagent doctor --live   # 只读验证网关与模型，不发计费 chat
+.\.venv\Scripts\python.exe -m multijagent run --demo --port 0
+# 或自定义需求（可用 --title 指定标题）：
 .\.venv\Scripts\python.exe -m multijagent run --task "为销售团队做一个客户拜访记录与跟进看板：支持录入拜访、跟进状态、按负责人筛选，数据本地保存，界面简洁清晰。" --title "客户拜访跟进看板"
 ```
 
-真实运行的流程：
+> 真实模式会消耗 Token，耗时通常从数分钟到数十分钟，取决于任务规模、模型输出的文档/代码量和返工次数。开始前请设置可接受的 `LLM_MAX_TOTAL_TOKENS`；当前 `.env` 为这次端到端验证临时设了较高预算，建议按你的费用预算调整。Brief、模型读取的产物/工作区和工具结果会发送给你配置的网关；不要放入敏感凭据或未授权数据。
 
-1. 每个角色用同一个工具循环与模型交互（DeepSeek 等需支持 function calling / tool calling）。
-2. 模型必须通过 `read_artifact` / `write_artifact` / `write_file` 真实落盘，通过 `run_tests` 让平台执行测试，通过 `deploy_local` 让平台部署，最后用 `finish_stage` 交接。
-3. 任何阶段门禁失败可触发有界返工；QA 失败会带着缺陷/失败测试反馈退回前端或后端；预算耗尽则如实失败，可修复后 `resume`。
-4. 阶段结束/中断的运行不会丢：控制台显示阶段、尝试次数与证据；失败/中断可点击“恢复运行”。
+**C. 启动/重启控制台**
 
-**提示**：真实模型需要具备可靠的 JSON Schema 工具调用能力；`MULTIJ_MAX_TURNS` 默认 16，可按模型能力调整。真实模式会消耗 Token，Brief 与模型读取的产物内容会发送给你配置的网关；不要放入敏感凭据。门禁只保证证据要求，不代表任意生成的业务代码绝对正确或安全——请人工审阅后再用于生产。
+```powershell
+# 当前 .env 为真实 openai 配置；控制台将展示真实运行并允许发起真实交付
+.\.venv\Scripts\python.exe -m multijagent dashboard --port 8787
+# 免费本地体验可用独立 demo 配置（示例，不影响生产 .env）：
+$env:MULTIJ_PROVIDER='demo'; .\.venv\Scripts\python.exe -m multijagent dashboard --port 8788; Remove-Item Env:MULTIJ_PROVIDER
+```
 
-常见网关示例：
+控制台：总览指标与最近的交付、运行账本（状态筛选/搜索）、七阶段运行详情、逐项门禁与尝试次数、产物 Markdown/源码/HTML 沙箱预览、审计事件、角色矩阵、系统配置。运行中通过 **SSE + 轮询**自动刷新；支持**取消、继续/恢复、导出交付包、复制/下载产物**。真实 Provider 下新建弹窗带三个可一键填入的模板（团队 OKR、客户拜访、活动报名）。
 
-| 网关 | `MULTIJ_BASE_URL` | `MULTIJ_MODEL` 示例 | Key |
-| --- | --- | --- | --- |
-| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` | 需要 |
-| OpenAI | `https://api.openai.com/v1` | 任一支持工具调用的模型 | 需要 |
-| Ollama（本机） | `http://127.0.0.1:11434/v1` | 如 `qwen2.5-coder:14b`（以你拉取的模型为准） | 可留空 |
-| OpenRouter | `https://openrouter.ai/api/v1` | `<provider>/<model>` | 需要 |
-| vLLM / 其他兼容服务 | 你的 `/v1` 地址 | 已加载模型名 | 按网关 |
+若开启 `MULTIJ_ACCESS_TOKEN`，首次打开会显示访问令牌登录门；登录后浏览器写入 HttpOnly Cookie。控制台默认只绑定 `127.0.0.1`；没有令牌时不要暴露公网，开启共享令牌后也仍建议置于 TLS 反向代理后，详见 [docs/security.md](docs/security.md)。
 
-配置错误或运行失败时：`multijagent doctor` 检查目录/SQLite/Provider 配置；调用错误会展示 HTTP 状态与中文提示（401 检查 Key，404 检查 Base URL/模型）。`.env.example` 中有全部可调项。
+### 查看交付的应用与一键验证
+
+- 已部署应用 URL 见运行详情部署卡片、CLI 摘要、`deployment.json`。
+- 冒烟：`.\.venv\Scripts\python.exe runs\<run_id>\workspace\deploy\smoke_test.py --base-url <URL>`
+- 停止托管实例：`.\.venv\Scripts\python.exe -m multijagent stop <run_id>`（不删除证据）
+- 导出：`.\.venv\Scripts\python.exe -m multijagent export <run_id> -o exports\<run_id>-delivery.zip`
+- 自己验证项目：
+  ```powershell
+  .\scripts\verify.ps1
+  # ruff check → compileall → node --check → pytest（最新用例数与结果见第 9 节）
+  ```
+- 可选真实浏览器走查（需要全局/本机 Playwright + Chrome；不修改数据）：
+  ```powershell
+  pip install -e ".[browser]"
+  python scripts/browser_smoke.py --dashboard-url http://127.0.0.1:8787 --app-url http://127.0.0.1:8765
+  ```
 
 ---
 
-## 4. 流水线设计
+## 4. 真实模型接入与配置
+
+### 4.1 配置名与优先级
+
+当前 `.env` 使用用户指定的变量名（Key 已写入且不显示）：
+
+```env
+MULTIJ_PROVIDER=openai
+LLM_API_KEY=***
+LLM_MODEL_NAME=deepseek-flash
+LLM_BASE_URL=https://api.deepseek.com
+LLM_MAX_OUTPUT_TOKENS=131072
+MULTIJ_MAX_TURNS=45
+LLM_MAX_TOTAL_TOKENS=15000000
+MULTIJ_REQUEST_TIMEOUT=600
+# ↑ 这些是本次真实长跑为收敛失败而调高的验证配置（实际消耗约 13.1M tokens）；
+#   代码默认值为 output 8192、turns 16、total 2,000,000、timeout 180。
+#   请根据你的费用预算/模型能力下调后再运行新任务。
+```
+
+- 新代码优先读取 `LLM_API_KEY` / `LLM_MODEL_NAME` / `LLM_BASE_URL`，未设置时回退 `MULTIJ_API_KEY` / `MULTIJ_MODEL` / `MULTIJ_BASE_URL`。
+- 未显式设置 `MULTIJ_PROVIDER` 但存在任意 `LLM_*` 时自动选择 `openai`；显式 `MULTIJ_PROVIDER=demo` 始终优先（这也是临时离线体验的方法）。
+- `.env` 只在进程启动时加载一次；修改配置后重启控制台/重新发起运行。已有运行的 `provider/model` 记录不被改写。
+- Key 只在服务端读取；不出现在 `settings.public_dict()`、API、前端、SQLite runs 或审计日志。
+
+### 4.2 适配范围与实测
+
+真实 Provider 面向任何实现 `/chat/completions` + function calling 的 OpenAI 兼容网关：DeepSeek、OpenAI、OpenRouter、Ollama、vLLM 等。
+
+- **DeepSeek 实测**：`https://api.deepseek.com` + `deepseek-flash`，`/models` 200；普通 chat 与带工具调用均可用；`max_tokens` 8192/16384/32768 被接受；真实端到端见第 1 节。
+- 请求参数：`model`、`messages`、`tools`、`tool_choice=auto`、`temperature`、`max_tokens`。
+- 响应协议：`choices[0].message` 的 `content`、`reasoning_content`、`tool_calls`；`finish_reason`（`length` 时解析失败会提示缩短/拆分）；`usage`。
+- 重试：429/5xx 最多重试 2 次，遵守 `Retry-After`（秒）或指数退避；401/404/400/413/422 有中文诊断（Key/Base URL/模型/上下文或 token 限制）。
+- `MULTIJ_MAX_TURNS` 默认 16，当前 `.env` 为 20；`multijagent doctor --live` 只读检查 `/models`。
+
+常见网关（`LLM_BASE_URL` 示例）：
+
+| 网关 | Base URL 示例 | 模型示例 |
+| --- | --- | --- |
+| DeepSeek（当前） | `https://api.deepseek.com`（也可含 `/v1`） | `deepseek-flash` / `deepseek-chat` 等（以 `/models` 为准） |
+| OpenAI | `https://api.openai.com/v1` | 任一支持工具调用的模型 |
+| Ollama（本机） | `http://127.0.0.1:11434/v1` | 已拉取的模型 |
+| OpenRouter | `https://openrouter.ai/api/v1` | `<provider>/<model>` |
+| vLLM / 兼容服务 | 你的 `/v1` 地址 | 已加载模型名 |
+
+### 4.3 配置项（代码默认值；当前 `.env` 覆盖值请直接查看 `.env` 中非密钥项）
+
+| 变量（新名 / 旧别名） | 默认 | 说明 |
+| --- | --- | --- |
+| `MULTIJ_PROVIDER` | 有 `LLM_*` 自动 `openai`，否则 `demo` | `demo` 或 `openai` |
+| `LLM_API_KEY` / `MULTIJ_API_KEY` | 空 | 仅服务端读取；本地免密网关可留空 |
+| `LLM_MODEL_NAME` / `MULTIJ_MODEL` | `deepseek-chat`（以代码默认/你的 `.env` 为准） | 真实模型名；当前为 `deepseek-flash` |
+| `LLM_BASE_URL` / `MULTIJ_BASE_URL` | DeepSeek 兼容地址 | 可带 `/v1`；若已含 `/chat/completions` 直接使用 |
+| `LLM_MAX_OUTPUT_TOKENS` / `MULTIJ_MAX_OUTPUT_TOKENS` | `8192` | 单次响应 `max_tokens`；真实长文件生成建议 32768 或更高并允许拆分模块 |
+| `LLM_HISTORY_CHAR_BUDGET` / `MULTIJ_HISTORY_CHAR_BUDGET` | `120000` | 历史字符预算（最低 20000）；成功写入轮次/旧轮次会压缩 |
+| `LLM_MAX_TOTAL_TOKENS` / `MULTIJ_MAX_TOTAL_TOKENS` | `2000000` | 每个运行的硬 Token 预算（累计 input+output）；0 = 不限额；达到后立即失败 |
+| `MULTIJ_TEMPERATURE` | `0.2` | 采样温度 |
+| `MULTIJ_MAX_TURNS` | `16`（最小 4；当前 `.env` 20） | 每阶段每次尝试最多工具调用轮次 |
+| `MULTIJ_MAX_REWORK_CYCLES` | `2` | 每次运行的返工预算（0 = 不返工） |
+| `MULTIJ_REQUEST_TIMEOUT` | `180` | Provider 单次 HTTP 超时秒数 |
+| `MULTIJ_ACCESS_TOKEN` | 空 | 可选共享访问令牌；开启后 API 需登录 Cookie/Bearer，控制台显示登录门 |
+| `MULTIJ_HOST` / `MULTIJ_PORT` | `127.0.0.1` / `8787` | 控制台监听 |
+| `MULTIJ_DEPLOY_HOST` / `MULTIJ_DEPLOY_PORT` | `127.0.0.1` / `8765` | 托管应用首选监听地址/端口；占用时自动避让/选空闲端口 |
+| `MULTIJ_HOME` | 当前目录 | 数据/运行根目录 |
+| `MULTIJ_DATA_DIR` / `MULTIJ_RUNS_DIR` | `data` / `runs` | 可分别覆盖 |
+
+配置错误排查：`multijagent doctor`（不联网）或 `doctor --live`（只读 `/models`）；401 检查 Key，404 检查 Base URL/模型；400/413/422 检查上下文/输出限制。完整模板见 [.env.example](.env.example)。**不要提交 `.env`。**
+
+---
+
+## 5. 流水线设计与关键机制
 
 ```mermaid
 flowchart LR
@@ -161,7 +236,7 @@ flowchart LR
     FE --> BE["BE 后端开发"]
     BE --> QA["QA 测试验证"]
     QA --> OP["OP 运维部署"]
-    OP --> APP[("可访问的 DeskFlow")]
+    OP --> APP[("可访问的交付应用")]
     QA -. "失败：带缺陷退回" .-> FE
     QA -. "失败：带缺陷退回" .-> BE
     FE -. "门禁失败重试" .-> FE
@@ -171,55 +246,23 @@ flowchart LR
 | # | 阶段 | 角色 | 必须交付 | 核心职责 |
 | --- | --- | --- | --- | --- |
 | 1 | 需求分析 | 需求分析师 RQ | `requirements.md`、`requirements.json` | 画像、需求、Given/When/Then 验收标准、NFR、范围、假设、风险 |
-| 2 | 产品规划 | 产品经理 PM | `product.md`、`backlog.json`、`contracts.md` | MVP 收敛、Epic/故事/点数/优先级、指标、发布标准、实体/API/状态机契约 |
+| 2 | 产品规划 | 产品经理 PM | `product.md`、`backlog.json`、`contracts.md` | MVP、Epic/故事/点数/优先级、指标、发布标准、实体/API/状态机契约 |
 | 3 | UI 设计 | UI 设计师 UX | `design-system.json`、`ui-spec.md`、`wireframe.html` | 令牌、各屏布局/交互/状态、响应式、WCAG AA 清单、线框图 |
 | 4 | 前端开发 | 前端工程师 FE | `app/static/{index.html,styles.css,app.js}` | 无依赖 SPA；调用真实 API；加载/空/错误/成功态；表单校验与转义 |
-| 5 | 后端开发 | 后端工程师 BE | `app/__init__.py`、`app/main.py`、`requirements.txt` | FastAPI + SQLite、校验、事务、种子、SLA、健康检查、静态托管 |
+| 5 | 后端开发 | 后端工程师 BE | `app/__init__.py`、`app/main.py`、`requirements.txt`（可在 `app/` 下拆分模块） | FastAPI + SQLite、校验、事务、种子、健康检查、静态托管 |
 | 6 | 测试验证 | 测试工程师 QA | `test-plan.md`、`tests/*.py` + 真实测试报告 | 编写 API/UI/验收测试；调用 `run_tests`；失败不改应用，按缺陷路由 |
 | 7 | 运维部署 | 运维工程师 OP | Dockerfile、Compose、CI、runbook、smoke、README | 调 `deploy_local` 真实启动并冒烟；留下 `deployment.json` |
 
-### 四个关键工程机制
+**四个关键工程机制**
 
 1. **产物即接口**：角色之间通过版本化产物（每次尝试 `v<n>`，保留历史）+ 结构化 `summary / handoff / defects` 交接；不依赖聊天记忆。
-2. **独立门禁**：阶段是否通过由 `gates.py` 检查实际持久化证据——文件是否存在、JSON 结构、源码能否 `ast.parse`、JUnit 统计、部署记录与健康状态——而不是模型说“已完成”。共 40 项检查通过后，示例才被标记为完成。
-3. **有界返工**：QA 失败自动从 `test-results.json` 的失败用例名归因到前端或后端（或 QA 自己在 `finish_stage.defects` 中指明）；责任阶段及其下游被作废、带缺陷反馈重跑；`MULTIJ_MAX_REWORK_CYCLES`（默认 2）耗尽就明确失败，不会跳过测试或伪造部署。
+2. **独立门禁**：阶段是否通过由 `gates.py` 检查实际持久化证据——文件、JSON 结构、源码 `ast.parse`、JUnit 统计、部署记录与健康状态——而不是模型说“已完成”。示例通过 40 项检查。后端入口门禁接受直接 `/api/health` 或 `APIRouter(prefix="/api") + @router.get("/health")` 风格（真实运行暴露的误报已修复）。
+3. **有界返工**：QA 失败自动从 `test-results.json` 的失败用例名归因到前端/后端（或 QA 在 `defects` 指明）；责任阶段及下游被重置、带反馈重跑；预算耗尽明确失败，不会跳过测试或伪造部署。真实长跑中 UI 设计（JSON 语法）与后端（入口检查/交接）的返工路径被实际触发。
 4. **最小权限工具**：没有通用 shell。需求/产品/UI 只能写产物；前端只能写 `app/static/`；后端不能覆盖静态资源；QA 只能写 `tests/` 并调平台 `run_tests`；运维负责部署文件与 `deploy_local`。越界写入被工作区沙箱拒绝。
 
-更细的状态机、返工路由表、SQLite 表结构、工具契约、恢复语义与扩展指南见 **[docs/architecture.md](docs/architecture.md)**；密钥、沙箱、Prompt injection 与剩余风险见 **[docs/security.md](docs/security.md)**。
+**v2 上下文/预算行为**：成功写入的大内容工具轮次会变成 `system` 摘要（路径+字符数），模型要修改需 `read_file`；失败写入原样保留；超字符预算丢弃最旧完整轮次。每次模型返回后检查累计 Token，超出 `LLM_MAX_TOTAL_TOKENS` 立即失败、停止部署、不返工。取消、恢复说明与 `worker_pid` 归属恢复见 [架构文档 13 节](docs/architecture.md)。
 
----
-
-## 5. 示例工程：DeskFlow 内部 IT 服务台
-
-DeskFlow 是示例任务实际生成并部署的工程：面向企业员工与 IT 支持团队的轻量工单服务台。
-
-- **总览**：待处理 / 处理中 / 已解决 / SLA 达标率；优先队列、最近工单、工单构成、值班备忘。
-- **工单管理 / 我的请求**：状态分段 + 优先级/分类下拉 + 关键词搜索（服务端防抖/组合筛选）；默认活跃 → 高优 → 最近更新排序；空/加载/错误态。
-- **新建工单**：标题/描述/分类/紧急程度/联系人，前后端校验、忙碌态、成功后刷新并打开详情。
-- **详情抽屉**：描述与元数据、处理人转交、开始处理 → 标记已解决 → 重新打开、评论列表与新增评论。
-- **统计与 SLA**：紧急 4h / 高 8h / 中 24h / 低 48h 自然小时；种子 10 张工单，SLA 75.0%。
-- **质量**：46 个测试覆盖 API、UI 契约、验收场景；无外部 CDN/字体/构建链；375px 可用；支持键盘焦点、`aria-modal`、Escape 关闭、减少动效。
-
-![DeskFlow 工单列表](docs/screenshots/deskflow-tickets.png)
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/health` | `{"status":"ok","service":"deskflow","version":"1.0.0",...}` |
-| GET | `/api/tickets` | 列表；`status` / `priority` / `category` / `requester` / `q` 组合筛选 |
-| POST | `/api/tickets` | 新建；标题 4–80、描述 10–1000、分类/优先级枚举校验等 |
-| GET | `/api/tickets/{id}` | 详情（含 comments） |
-| PATCH | `/api/tickets/{id}` | 更新 `status` / `priority` / `assignee` 的非空子集；`resolved_at` 按状态机维护 |
-| POST | `/api/tickets/{id}/comments` | 新增评论（body 1–500） |
-| GET | `/api/stats` | 计数、`resolved_today`、`urgent_open`、`sla_rate`、`by_priority`、`by_category` |
-
-示例工程自身的运行说明见 [`examples/sample-run/workspace/README.md`](examples/sample-run/workspace/README.md)，运维手册见 [`deploy/runbook.md`](examples/sample-run/workspace/deploy/runbook.md)。它包含 Dockerfile、docker-compose、.dockerignore、GitHub Actions CI（测试矩阵 + 镜像构建 + 容器健康冒烟）。
-
-需求与验收、产品 backlog 与契约、设计系统/UI 规范/线框图、测试计划与真实测试报告都可以在 [`examples/sample-run/artifacts/`](examples/sample-run/artifacts/) 直接打开：
-
-- [需求规格说明书](examples/sample-run/artifacts/requirements/v1/requirements.md) · [需求 JSON](examples/sample-run/artifacts/requirements/v1/requirements.json)
-- [产品方案](examples/sample-run/artifacts/product/v1/product.md) · [backlog](examples/sample-run/artifacts/product/v1/backlog.json) · [接口契约](examples/sample-run/artifacts/product/v1/contracts.md)
-- [UI 规范](examples/sample-run/artifacts/ui_design/v1/ui-spec.md) · [设计令牌](examples/sample-run/artifacts/ui_design/v1/design-system.json) · [线框图](examples/sample-run/artifacts/ui_design/v1/wireframe.html)
-- [测试报告](examples/sample-run/artifacts/qa/v1/test-report.md) · [机器可读测试结果](examples/sample-run/artifacts/qa/v1/test-results.json) · [部署记录](examples/sample-run/artifacts/devops/v1/deployment.json)
+更细的状态机、门禁、工具契约、数据库、扩展指南见 [docs/architecture.md](docs/architecture.md)；密钥/沙箱/提示词注入/访问保护见 [docs/security.md](docs/security.md)。
 
 ---
 
@@ -228,20 +271,17 @@ DeskFlow 是示例任务实际生成并部署的工程：面向企业员工与 I
 | 页面 | 内容 |
 | --- | --- |
 | 总览 `#/overview` | 深松绿 Hero + 七阶段路径、运行总数/成功率/产物/Token、最近交付、完成状态摘要、交付护栏、新交付入口、七角色速览 |
-| 交付运行 `#/runs` | 状态筛选（全部/进行中/已完成/失败·中断）、标题/编号/模型搜索、流水线条、证据数、入口 |
-| 运行详情 `#/runs/<id>` | 七阶段步骤条（点击切换）、当前阶段门禁逐项、证据产物预览/复制/下载、已部署实例卡片、运行档案、失败原因、审计账本（可切换显示工具调用） |
-| 角色矩阵 `#/agents` | 7 个角色的使命、工具权限、交付契约、岗位原则与治理护栏 |
-| 系统配置 `#/system` | Provider 与安全配置（Key 永不展示）、真实 LLM 切换步骤、架构流、平台契约、本地运行时、已知边界 |
+| 交付运行 `#/runs` | 状态筛选（全部/进行中/已完成/失败·中断·取消）、标题/编号/模型搜索、流水线条、证据数、入口 |
+| 运行详情 `#/runs/<id>` | 七阶段步骤条（点击切换）、当前阶段门禁逐项、证据产物预览/复制/下载、已部署实例卡片、**取消/继续/导出**、运行档案、失败原因、审计账本（可切换显示工具调用/上下文压缩事件） |
+| 角色矩阵 `#/agents` | 7 个角色使命、工具权限、交付契约、岗位原则与治理护栏 |
+| 系统配置 `#/system` | Provider 与安全配置（Key 永不展示）、输出/历史/Token 预算、访问保护状态、真实 LLM 切换步骤、架构流、平台契约、本地运行时、已知边界 |
+| 访问令牌登录 `#/` 门 | 仅在 `MULTIJ_ACCESS_TOKEN` 非空时显示；输入令牌后 HttpOnly Cookie 登录；系统页可退出 |
 
-![运行详情](docs/screenshots/dashboard-run.png)
+**产物查看器**：Markdown（标题、表格、列表、引用、代码块，全部先转义）、JSON 美化、HTML 使用 `<iframe sandbox="">` 预览（脚本禁用）并可切源码、CSS/JS/TXT 代码视图；支持复制与下载。
 
-**产物查看器**：Markdown 渲染（标题、表格、列表、引用、代码块，全部先转义）、JSON 美化、HTML 使用 `<iframe sandbox="">` 预览（脚本禁用）并可切换源码、CSS/JS/TXT 代码视图；支持复制与下载。
+**发起新交付**：Demo Provider 下展示内置示例 brief 与约束，只能运行 DeskFlow 示例（自定义需求明确 400，不偷偷替换）；真实模型（OpenAI 兼容）下展示三个可编辑模板（团队 OKR 看板、客户拜访跟进看板、内部活动报名）并允许填写标题、描述、目标用户、约束。状态变化通过 SSE 实时刷新，轮询兜底。
 
-![产物预览](docs/screenshots/dashboard-artifact.png)
-
-**发起新交付**：Demo Provider 下展示内置示例 brief 与约束，只能运行 DeskFlow 示例（输入自定义需求会得到明确 400 提示，而不是被偷偷替换）；切到 OpenAI 兼容 Provider 后可填写标题、描述、目标用户、约束，由真实模型执行。
-
-更多截图：[运行列表](docs/screenshots/dashboard-runs.png)、[角色矩阵](docs/screenshots/dashboard-agents.png)、[系统配置](docs/screenshots/dashboard-system.png)、[新建交付](docs/screenshots/dashboard-create.png)、[移动端控制台](docs/screenshots/dashboard-mobile.png)、[DeskFlow 详情抽屉](docs/screenshots/deskflow-drawer.png)、[DeskFlow 移动端](docs/screenshots/deskflow-mobile.png)。
+更多截图：[运行列表](docs/screenshots/dashboard-runs.png)、[运行详情](docs/screenshots/dashboard-run.png)、[角色矩阵](docs/screenshots/dashboard-agents.png)、[系统配置](docs/screenshots/dashboard-system.png)、[产物预览](docs/screenshots/dashboard-artifact.png)、[新建交付](docs/screenshots/dashboard-create.png)、[移动端控制台](docs/screenshots/dashboard-mobile.png)、[DeskFlow 详情抽屉](docs/screenshots/deskflow-drawer.png)、[DeskFlow 移动端](docs/screenshots/deskflow-mobile.png)。
 
 ---
 
@@ -254,17 +294,21 @@ multijagent --version
 multijagent run [--demo | --task "需求描述" [--title "标题"]] [--provider demo|openai] [--port N] [--json] [--verbose]
 multijagent dashboard [--host 127.0.0.1] [--port 8787] [--open]
 multijagent status [RUN_ID] [--json] [--limit 20]
-multijagent resume RUN_ID [--json] [--verbose]
+multijagent resume RUN_ID [--note "给恢复阶段的操作者说明"] [--json] [--verbose]
+multijagent cancel RUN_ID [--json]
+multijagent export RUN_ID [-o FILE]
 multijagent stop RUN_ID
 multijagent agents
-multijagent doctor
+multijagent doctor [--live]
 ```
 
-- `run --demo`：运行内置示例；无参数默认也是示例（`run` 等价于 `run --demo`）。
-- `run --task "..." --title "..."`：自定义需求，需要 `MULTIJ_PROVIDER=openai` 的真实配置；demo 下会明确拒绝。
-- `resume`：从最早未完成阶段继续；只接受 failed/interrupted 的运行，且 Provider 必须与创建时一致；completed 或正在进行返回明确错误。
-- `stop`：终止该运行托管的本地实例（幂等）；不会删除运行与证据。
-- `doctor`：检查 Python、目录可写、SQLite 可访问、Provider 配置、端口占用与 Docker 状态；只探测，不发起收费的模型调用。
+- `run --demo`：运行内置示例；无参数默认也是示例。**`.env` 当前是 openai，所以不指定 `--provider demo` 就会走真实模型**。
+- `run --task "..." --title "..."`：自定义需求；需要 `openai` 真实配置，`demo` 下会明确拒绝。
+- `resume`：从最早未完成阶段继续（failed / interrupted / cancelled）；只接受非 active 状态，Provider 必须与创建时一致；可选 `--note`（在恢复起点及后续阶段可见）。completed 或进行中返回明确错误。
+- `cancel`：请求取消 queued/running 的运行（不删除记录和证据）；结束后 `cancelled`，可再 `resume`。
+- `export`：默认写 `exports/<run_id>-delivery.zip`；`-o` 可指定路径；内容与安全排除规则见架构文档 13.5。
+- `stop`：终止该运行托管的本地实例（幂等）；不删除运行与证据。
+- `doctor`：检查 Python、目录可写、SQLite 可访问、Provider、端口与 Docker 状态；`--live` 额外 GET `/models`，不发计费 chat；不打印 Key。
 - 退出码：`run`/`resume` 完整交付为 0，否则 1；用法/校验/服务错误为 2。`run --json` 只输出完整运行 JSON（含阶段、检查、产物与事件）。
 
 Python 调用：
@@ -274,45 +318,42 @@ from multijagent.config import load_settings
 from multijagent.service import RunService
 
 service = RunService(load_settings())
-run = service.start_run(service.demo_brief(), background=False)  # 同步运行示例
+run = service.start_run(service.demo_brief(), background=False)  # 或自定义 TaskBrief
 print(run["status"], run["id"])
 print(service.get_artifact(run["artifacts"][0]["id"])["content"][:200])
 ```
 
-### 控制台 HTTP API
+### 控制台 HTTP API（v2 新增用 ★）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 控制台健康 |
-| GET | `/api/meta` | 安全的 Provider 配置、demo brief、7 角色定义、运行统计（Key 永不返回） |
+| GET | `/api/health` | 健康检查（匿名可访问） |
+| GET | `/api/ready` | DB/provider/version 就绪探针；DB 异常 503（匿名可访问） |
+| GET | `/api/auth/status` | 是否开启访问令牌、当前是否已认证（匿名） |
+| POST | `/api/auth/login` | `{token}` → HttpOnly Cookie；错误 401；未配置令牌时返回 required=false |
+| POST | `/api/auth/logout` | 清除访问令牌 Cookie（开启保护时需已登录） |
+| GET | `/api/meta` | 安全的 Provider 配置（含新预算/`auth_required`，Key 永不返回）、demo brief、角色定义、统计 |
 | GET | `/api/runs?limit=100` | 运行摘要列表 |
-| POST | `/api/runs` | 启动；body `{brief}` 省略时用 demo brief；201 返回新建运行；demo 自定义 brief 返回 400 |
-| GET | `/api/runs/{id}` | 完整运行（stages/checks、最新 artifacts 元数据、events、tokens） |
-| POST | `/api/runs/{id}/resume` | 恢复失败/中断运行；completed 或进行中返回 409；不存在 404 |
-| POST | `/api/runs/{id}/stop` | 停止该运行托管的本地实例；无部署 404；幂等 |
+| POST | `/api/runs` | 启动；body `{brief}` 省略时用 demo brief；201；demo 自定义 brief 400 |
+| GET | `/api/runs/{id}` | 完整运行（stages/checks、最新产物元数据、events、tokens、cancel_requested） |
+| POST | `/api/runs/{id}/resume` ★ | 恢复；可选 body `{note}`（≤4000）；completed/active 409，不存在 404 |
+| POST | `/api/runs/{id}/cancel` ★ | 取消 queued/running；不存在 404，非 active 409 |
+| GET | `/api/runs/{id}/events/stream?after=N` ★ | SSE 事件流；终态发送 `stream_end`；不存在 404 |
+| GET | `/api/runs/{id}/export` ★ | zip 下载；`Content-Disposition: attachment; filename="<id>-delivery.zip"`；404/413 |
+| POST | `/api/runs/{id}/stop` | 停止该运行托管实例；无部署 404；幂等 |
 | GET | `/api/artifacts/{id}` | 产物元数据 + UTF-8 文本内容（不暴露服务器 path） |
-| GET | `/api/docs` | Swagger UI（OpenAPI 在 `/openapi.json`） |
+| GET | `/api/docs` | Swagger UI（OpenAPI 在 `/openapi.json`）；开启访问令牌后 `/api/docs` 需要认证 |
 
-运行 `multijagent dashboard` 后也可访问 `/api/docs` 交互浏览。
+开启 `MULTIJ_ACCESS_TOKEN` 后，除 `/api/health`、`/api/ready`、`/api/auth/status`、`/api/auth/login` 外的 `/api/*` 需要 `Authorization: Bearer <token>` 或登录 Cookie；静态页面保持可打开以显示登录门。导出与 SSE 使用同一认证（EventSource 自动带同源 Cookie）。见 [security](docs/security.md)。
 
-### 配置项（`.env` 或环境变量）
+### 导出包
 
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `MULTIJ_PROVIDER` | `demo` | `demo` 或 `openai` |
-| `MULTIJ_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容 `/v1` 地址；若已包含 `/chat/completions` 会直接使用 |
-| `MULTIJ_MODEL` | `deepseek-chat` | 真实模型名 |
-| `MULTIJ_API_KEY` | 空 | 仅服务端读取；不写数据库/日志/前端。本地免密网关可留空 |
-| `MULTIJ_TEMPERATURE` | `0.2` | 采样温度 |
-| `MULTIJ_MAX_TURNS` | `16` | 每个阶段每次尝试最多工具调用轮次（最小 4） |
-| `MULTIJ_MAX_REWORK_CYCLES` | `2` | 每次运行的返工预算（可为 0） |
-| `MULTIJ_REQUEST_TIMEOUT` | `180` | Provider 单次 HTTP 超时秒数 |
-| `MULTIJ_HOST` / `MULTIJ_PORT` | `127.0.0.1` / `8787` | 控制台监听 |
-| `MULTIJ_DEPLOY_HOST` / `MULTIJ_DEPLOY_PORT` | `127.0.0.1` / `8765` | 示例应用首选监听地址与端口；端口被占用时自动在后续 30 个端口选择，再不行自动分配 |
-| `MULTIJ_HOME` | 当前目录 | 数据/运行根目录（`data/`、`runs/` 相对其解析） |
-| `MULTIJ_DATA_DIR` / `MULTIJ_RUNS_DIR` | `data` / `runs` | 可单独覆盖 |
+```powershell
+.\.venv\Scripts\python.exe -m multijagent export run-20261229-152613-3bb0d3
+# → exports\run-...-delivery.zip
+```
 
-`.env` 只在启动时加载一次，修改 Provider 等配置后需要重启控制台；已创建运行的 `provider/model` 记录不会被改写。
+zip 包含 `README.txt`、脱敏 `run-summary.json`（去掉 `workspace_path`；artifact 带 `archive_path`）、`artifacts/<stage>/v<n>/...` 全部版本、`workspace/...`。排除 `.env`/`.env.*`（保留 `.env.example`）、`data/`、`*.db`、`*.log`、`*.pyc`、`__pycache__`、`.pytest_cache`、`.ruff_cache`、`.venv`、`node_modules`、`.git`、符号链接；上限 200MB。**导出的 workspace 可能含模型生成的演示口令/种子数据；不要将密钥写入 brief 或工作区。**
 
 ---
 
@@ -322,90 +363,98 @@ print(service.get_artifact(run["artifacts"][0]["id"])["content"][:200])
 Multi-JAgent/
 ├─ src/multijagent/
 │  ├─ pipeline.py             # 7 阶段定义、顺序、交付物、工具白名单
-│  ├─ models.py               # TaskBrief、AgentResult、Defect、Gate 类型
-│  ├─ config.py               # env/.env 设置（Key 不进公开输出）
-│  ├─ db.py                   # SQLite runs/stages/artifacts/events、恢复
-│  ├─ storage.py              # ArtifactStore + Workspace 路径沙箱/权限
+│  ├─ models.py               # TaskBrief、AgentResult、Defect、Gate 类型、cancelled 状态
+│  ├─ errors.py               # RunCancelled、TokenBudgetExceeded
+│  ├─ config.py               # LLM_*/MULTIJ_* env/.env 设置（Key 不进公开输出；预算/压缩配置）
+│  ├─ db.py                   # SQLite runs/stages/artifacts/events、幂等迁移、worker_pid、恢复
+│  ├─ storage.py              # ArtifactStore + Workspace 路径沙箱/权限 + 占位符写入防御
+│  ├─ export.py               # 便携交付 zip 导出（白名单/敏感排除/200MB 上限）
 │  ├─ gates.py                # 40 项独立阶段门禁与失败证据
-│  ├─ orchestrator.py         # 状态机、门禁、返工路由、恢复、审计
-│  ├─ service.py              # RunService：后台线程、API 服务层、冲突语义
-│  ├─ agents/                 # base 工具循环、七角色提示词
-│  ├─ providers/              # base、OpenAI 兼容、DemoProvider
+│  ├─ orchestrator.py         # 状态机、门禁、返工路由、恢复说明、取消、Token 预算硬停
+│  ├─ service.py              # RunService：后台线程、API 服务层、冲突语义、取消/恢复归属
+│  ├─ agents/                 # base 工具循环（上下文剪枝/压缩/取消/预算）、七角色提示词
+│  ├─ providers/              # base、OpenAI 兼容（reasoning/max_tokens/Retry-After）、DemoProvider
 │  ├─ tools/                  # ToolBox 白名单、JUnit 测试器、本地部署器
-│  ├─ web/                    # FastAPI 控制台 + 无依赖 SPA 静态资源
-│  └─ demo_scenario/          # 内置示例的 brief、文档产物、源码/测试/部署夹具
-├─ tests/                     # 25 个根项目测试（单元 + 真实集成）
-├─ examples/sample-run/       # 已跑通的示例快照（源码 + 13 产物 + 摘要）
-├─ docs/                      # 架构、安全、截图
-├─ scripts/                   # demo.ps1/.sh、verify.ps1/.sh
+│  ├─ web/                    # FastAPI 控制台（SSE/认证/ready/导出）+ 无依赖 SPA
+│  └─ demo_scenario/          # 内置示例 brief、文档产物、源码/测试/部署夹具
+├─ tests/                     # 根项目测试（单元 + 集成 + opt-in 真实网关 smoke）
+├─ examples/sample-run/       # 离线 Demo 已跑通快照（源码 + 13 产物 + 摘要）
+├─ docs/                      # 架构、安全、产品成熟度、截图
+├─ scripts/                   # demo.ps1/.sh、verify.ps1/.sh、browser_smoke.py
 ├─ Dockerfile / docker-compose.yml / .dockerignore
 ├─ .github/workflows/ci.yml
-├─ pyproject.toml / .env.example / LICENSE (MIT)
+├─ pyproject.toml / .env.example / CHANGELOG.md / LICENSE (MIT)
 └─ README.md
 ```
 
-本地运行时（默认不提交）：
+本地运行时（默认不提交；`exports/` 也已加入 `.gitignore`）：
 
 ```text
-data/multijagent.db                 # 控制台与 CLI 共享的 SQLite
+.env                                # 真实密钥，永不提交
+data/multijagent.db                 # 控制台与 CLI 共享 SQLite
+data/deployments/...                # 本地部署记录/日志/pid（由部署管理器使用）
 runs/<run_id>/artifacts/<stage>/vN/ # 版本化产物
 runs/<run_id>/workspace/            # 被交付工程（可独立运行）
-runs/<run_id>/runtime/              # server.log、deskflow.db、JUnit XML、deployment.json
+runs/<run_id>/runtime/              # server.log、SQLite、JUnit XML、deployment.json
+exports/<run_id>-delivery.zip       # 可选导出产物（不提交）
 ```
 
 ---
 
 ## 9. 测试与验证
 
-### 自动化测试（根项目，25 个）
+### 自动化测试（根项目最终实测：42 个用例，41 passed + 1 skipped）
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q
+.\scripts\verify.ps1
+# 等价：ruff check src tests → compileall → node --check ×2 → pytest -q
 ```
 
 | 文件 | 数量 | 覆盖 |
 | --- | --- | --- |
-| `tests/test_core_units.py` | 16 | 阶段契约/最小权限、角色提示词、brief 校验、config、DB 生命周期/恢复、产物版本、工作区越界与权限、Demo 剧本、OpenAI 协议（工具调用/重试/401/坏 JSON）、CLI 解析 |
-| `tests/test_gates_and_web.py` | 6 | 缺省门禁必须失败、frontend 实质内容、QA 必须有可信报告、devops 不健康必须失败、控制台静态自包含与安全、内置夹具存在 |
-| `tests/test_orchestrator_rework.py` | 2（集成） | QA 模拟 UI 契约回归 → 反馈确实进入 frontend → frontend/backend/qa 重跑通过并部署；预算为 0 时运行失败且无 deployment |
-| `tests/test_service_api_e2e.py` | 1（集成） | 完整 HTTP API 启动 demo → 7 阶段/46 测试/13 产物/5 冒烟 → 停止并确认端口拒绝 → 模拟 DevOps 中断 → API 恢复仅重跑 devops（attempt 2）→ 新实例健康；completed resume 409、自定义 demo brief 400、404 等 |
+| `tests/test_core_units.py` | 17 | 阶段契约/最小权限、角色提示词、brief、config（含 LLM_* 优先级）、DB 生命周期/恢复、产物版本、工作区越界、Demo 剧本、OpenAI 协议（工具调用/重试/401/坏 JSON）、CLI 解析 |
+| `tests/test_gates_and_web.py` | 6 | 缺省门禁必须失败、frontend 实质、QA 可信报告、devops 不健康必须失败、控制台静态自包含/安全、内置夹具存在；version 2.0 断言 |
+| `tests/test_orchestrator_rework.py` | 2（integration） | QA 模拟 UI 契约回归 → 反馈进入 frontend → 重跑通过并部署；预算为 0 失败且无 deployment |
+| `tests/test_service_api_e2e.py` | 1（integration） | 完整 HTTP API demo 运行（46 测试/13 产物/5 冒烟）→ stop → 模拟 DevOps 中断 → API 带 `note` 恢复只重跑 devops → 新实例健康；409/404 等 |
+| `tests/test_v2_features.py` | 15 | 导出（zip/排除敏感）、ready/安全头、取消 API、SSE 重放/终止、访问令牌 Cookie/Bearer/退出、协作取消、worker_pid 归属恢复、旧库迁移、Token 预算硬停、写入轮次剪枝/失败保留/整轮丢弃、占位符/复用参数拒绝、APIRouter 风格门禁、OpenAI max_tokens/reasoning/Retry-After、**部署可选业务探针回归** |
+| `tests/test_live_gateway.py` | 1（live，默认 skip） | 仅 `MULTIJ_LIVE_TEST=1` 时调用配置的真实网关（finish_stage 工具调用，少量 Token）；默认不联网 |
+| **合计** | **42 collected** | **41 passed, 1 skipped, 1 warning in 43.99s**（2026-12-30 本机 Python 3.11.9；`scripts/verify.ps1` exit 0；Node/compileall/ruff 全过） |
 
-上述数量在实测中为 `25 passed`（单个第三方 TestClient 弃用警告不阻塞）。集成测试会在 `tmp_path` 下多次真实启动 uvicorn 进程并在 `finally` 中停止，不触碰你的 `data/` 与 `runs/`。
-
-### 本次验证记录（2026-12-29，Windows / Python 3.11.9 / Node 22）
+### 本次真实验证记录（2026-12-30，Windows / Python 3.11.9 / Node 22）
 
 | 验证 | 结果 |
 | --- | --- |
-| `ruff check src tests` | All checks passed |
-| `python -m compileall -q src` | 成功 |
-| `node --check` 控制台 JS 与示例 JS | 成功 |
-| `pytest -q`（根项目） | **25 passed**（单元 22 + 集成 3） |
-| `multijagent run --demo --port 8765` | exit 0；7/7 阶段；13 产物；51 事件；部署 5/5 冒烟 |
-| 示例 `pytest tests -q` | **46 passed / 8.52s**；报告与 JUnit 在 `examples/sample-run/artifacts/qa/v1/` |
-| 示例 `deploy/smoke_test.py` | 5 项 PASS（health/ui/tickets/stats/openapi） |
-| Playwright + Chrome 实机走查 | 控制台与 DeskFlow 主要路径通过；新建/流转/评论/搜索/我的请求；0 console error；控制台 390px 溢出 0px，DeskFlow 375px 溢出 0px |
-| wheel 打包检查 | 60 个文件；`web/static`、全部 demo artifacts、`.dockerignore`、`.github/workflows/ci.yml` 均包含；无 `__pycache__` |
-| `docker compose config -q`（根与示例） | 均 exit 0（语法/插值有效） |
-| `docker build` | **未在本机执行**：Docker daemon 当时未运行；两项目的 Dockerfile 与 CI 均包含镜像构建与容器健康验证步骤，本地 Python 运行/部署路径已实测 |
+| `scripts/verify.ps1` | exit 0（ruff、compileall、node --check ×2、pytest 全过） |
+| 根项目 `pytest tests -q` | **41 passed, 1 skipped in 43.99s**；skip 为 opt-in 真实网关 smoke |
+| 真实 deepseek-flash 运行 | **completed 7/7**；40/40 门禁；13 产物；781 事件；总 83 分 40 秒；13,085,507 tokens（详见 1.1） |
+| 生成工程 `pytest tests -q` | **47 passed / 0 failed / 0 errors / 0 skipped**（约 22 秒） |
+| 生成工程 `deploy/smoke_test.py --base-url http://127.0.0.1:8766` | **6/6 PASS**；`GET /api/health` 200、首页 HTML 含 `#app`、OpenAPI 17 paths、静态 CSS/JS、5 个演示账号 |
+| 平台本地部署 | `http://127.0.0.1:8766` healthy；必需冒烟 health/homepage/openapi 通过；旧 `tickets_api` 可选探针因鉴权 401 被忽略（不再阻塞任意应用） |
+| 真实浏览器实机走查 | `scripts/browser_smoke.py --dashboard-url http://127.0.0.1:8787 --app-url http://127.0.0.1:8765 --shots-dir ...`：**12 checks, 0 problems**；Chrome console 0 错；控制台 390px 溢出 0px、DeskFlow 375px 溢出 0px |
+| 真实生成应用浏览器检查 | Playwright + Chrome 登录 `zhang.min / deskflow123` 后截图「我的工单」；登录后无 page error；390/1440px 布局可用；截图 docs/screenshots/real-app-login.png / real-app-tickets.png |
+| 导出包 | `multijagent export run-...`：**265.8 KB / 48 条目**；包含脱敏摘要、全部版本产物、workspace；不含 `.env`、DB、runtime、`__pycache__`/缓存；已收录 `examples/real-deepseek-flash-run/` |
+| Live 控制台 | `http://127.0.0.1:8787`：v2.0.0 / provider=openai / model=deepseek-flash / 3 条运行（2 completed） |
+| Wheel | `pip wheel . --no-deps -w dist` → `multi_jagent-2.0.0-py3-none-any.whl`（250,844 字节 / 62 条目）；含 `export.py`、`errors.py`、控制台静态、Demo 资产；无 `.env`、`.git`、`__pycache__`；`.venv -m multijagent --version` 输出 2.0.0 |
+| Docker | `docker compose config` 静态检查通过；本机 Docker daemon 未启动，所以**未在本机构建镜像**（CI 覆盖构建） |
 
-### 浏览器走查说明
+### 真实浏览器实机走查
 
-Playwright 走查使用本机 Chrome（非 CI 依赖），脚本只用于验证，不随包分发。截图均为真实渲染：
+使用本机 Chrome + Playwright（非 CI 依赖；脚本可选）。v2 在隔离 Demo 控制台（`data/uitest`，不影响真实 DB）验证了：
 
-- 控制台：总览 → 运行列表 → 运行详情 → 选择 QA 阶段 → 预览测试报告 Markdown → 角色矩阵 → 系统配置 → 新建弹窗；检查 `pageerror`/console error 与移动端横向溢出。
-- 已部署 DeskFlow：总览 → 列表 → 新建（真实提交 `TK-1043`）→ 开始处理 → 标记已解决 → 评论 → 关闭 → 我的请求 → 搜索 VPN；验证返回结果与截图；该次走查在独立测试数据库完成，不写入示例的种子库（运行中的示例数据库之后可能包含通过界面新增的工单）。
+- 通过新建弹窗发起交付 → 运行中显示取消按钮（SSE 推送）→ 点击取消 → 状态变「已取消」→ 点击「继续运行」→ 恢复至完成并出现部署 URL 与导出链接 → 下载导出 zip（约 113KB，`PK` 头）。
+- 产物抽屉打开/关闭、七个角色卡、系统配置页（Token 预算、访问保护）、移动端 390px 无横向溢出。
+- 重启后的真实配置控制台（8787）和 DeskFlow 示例（8765）再次实机走查通过（12 checks, 0 problems）；截图已更新到 `docs/screenshots/`（dashboard-overview/run/system/create/mobile、real-run-*、real-app-* 等）。
 
 ### 已知边界（请先读）
 
-- 这是本地/受控环境的多 Agent 交付系统，不是有认证的多租户平台；控制台与示例没有登录，默认回环监听，Docker 发布到宿主时仍无鉴权，不能直接暴露公网。
-- DemoProvider 只支持内置 DeskFlow 场景；其他需求必须用真实 LLM。真实第三方模型调用未在本机（无 Key）验证，只通过 MockTransport 测试了协议；模型输出质量/成本/时延取决于你选择的模型。
-- 平台交付契约面向 **Python FastAPI + SQLite + 静态原生前端 + pytest** 工程。若真实模型生成完全不同的技术栈，`deploy_local`、平台门禁与测试契约可能不适用；要支持其他栈需扩展工具/门禁/部署器。
-- 真实 LLM 生成的工程会被测试/运行（等于执行模型生成的代码）；应在隔离环境/低权限用户中运行，并人工审阅。
-- 内置示例约 11–15 秒是 Demo 剧本的重放耗时，不代表真实模型端到端耗时；真实模式通常需要数分钟并消耗 Token。
-- 中断恢复不会持久化尚未消费的返工反馈队列；若进程在返工轮次中被杀，恢复相当于无反馈重试该阶段，可再次失败/返工。
-- 部署的本地实例是脱离父进程的 uvicorn，机器重启后不会自动拉起；重新运行/恢复会重新部署（若端口仍被旧实例占用会自动避让）。
-- Docker 镜像本机未构建（daemon 未运行）；`docker compose config` 已验证。
-- SQLite 适合单机；生产化请按 [docs/security.md](docs/security.md) 的加固路线。
+- 默认本地/回环使用；**可选**共享访问令牌不是多用户 RBAC。未开启令牌时没有登录，不要把控制台、示例或容器直接暴露公网。
+- DemoProvider 只支持内置 DeskFlow 场景；任意需求必须用真实 LLM。真实模型输出质量、成本和时延取决于你选择的模型；本次真实 deepseek-flash 消耗与时长见第 1 节，且当前 `.env` 临时放宽了 Token 预算以便完成验证。
+- 平台交付契约面向 **Python FastAPI + SQLite + 静态原生前端 + pytest**。其他技术栈需扩展工具/门禁/部署器；DSH 式通用沙箱、插件/MCP/技能/调度/子代理等结构性差距见 [产品成熟度对标](docs/product-maturity.md)。
+- 模型生成的代码会被测试/运行（等于执行不可信代码）；当前没有 OS 级沙箱、SAST/SCA/DAST、多租户或完整审批流。生产前请在隔离环境/低权限用户中运行并人工审阅。
+- 中断/取消恢复不会持久化尚未消费的返工反馈队列；可用 `resume --note` 给即将恢复阶段补充操作者说明。
+- 托管应用是脱离父进程的 uvicorn，机器重启后不会自动拉起；重新运行/恢复会重新部署（端口占用自动避让）。启动新控制台不会中断其他存活 worker（按 PID 归属判断）。
+- Docker 镜像本机未构建（daemon 未运行）；`docker compose config` 已验证。SQLite + 进程内线程适合单机，不是 HA 集群；更多加固见 [docs/security.md](docs/security.md)。
+- 真实运行中模型曾产出不符合门禁的输出、触发返工与上下文压缩；门禁/压缩/预算降低风险但不能保证任意生成结果绝对正确或安全。
 
 ---
 
@@ -413,34 +462,41 @@ Playwright 走查使用本机 Chrome（非 CI 依赖），脚本只用于验证�
 
 | 现象 | 处理 |
 | --- | --- |
-| 运行 demo 命令找不到 `multijagent` | 使用 `.\.venv\Scripts\python.exe -m multijagent ...`，或先激活 venv（`.\.venv\Scripts\Activate.ps1`） |
-| `demo` 下 `--task` 报错“仅支持内置示例” | 预期行为。复制 `.env.example` 为 `.env`，设置 `MULTIJ_PROVIDER=openai` 与对应网关信息并重启 |
-| 真实模型 401 / 404 | 401 检查 `MULTIJ_API_KEY`；404 检查 Base URL 是否包含正确版本（如 `/v1`）与模型名是否可用；Ollama 等本地网关可不填 Key |
-| 运行详情显示 `interrupted` 或 failed | 修复环境/配置后在控制台点“恢复运行”或 `multijagent resume <run_id>`；已完成阶段会被跳过。返工预算耗尽的失败可再次 resume 重新获得预算 |
-| 8765 被占用 | 平台会自动选后续空闲端口，实际 URL 写在 `deployment.json`、CLI 摘要与控制台部署卡片；也可 `--port N` 或 `--port 0` |
-| 控制台启动提示端口占用 | `multijagent dashboard --port 8788`；或关闭已有实例（`multijagent doctor` 可看占用） |
-| 部署卡片“实例已停止” | 之前执行过 `stop` 或机器休眠/重启；重新运行或恢复该运行即可重新部署 |
-| 中文输出在 PowerShell 重定向时乱码 | 脚本已设置 `PYTHONUTF8=1`；手动命令可先执行 `$env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'` 或 `chcp 65001` |
-| Docker 命令连不上 daemon | 本机 Docker Desktop 未启动；不影响本地 Python 运行。启动 Docker Desktop 后可 `docker compose up -d --build`（根或示例工作区） |
-| `pip install -e ".[dev]"` 失败 | 检查网络/PyPI；本项目依赖仅 fastapi、uvicorn[standard]、httpx、pydantic、python-dotenv，开发额外 pytest、pytest-cov、ruff |
-| 离线时界面缺字体/图标 | 设计即使用系统字体栈与内联 SVG，无外链；不同系统字形略有差异属预期 |
+| 运行 demo 命令找不到 `multijagent` | 使用 `.\.venv\Scripts\python.exe -m multijagent ...`，或先激活 venv |
+| 想在当前 `.env` 下免费跑 Demo | `multijagent run --demo --provider demo` 或临时 `$env:MULTIJ_PROVIDER='demo'`；否则会调用 `.env` 的真实模型 |
+| 真实模型 401 / 404 | 401 检查 `LLM_API_KEY`；404 检查 `LLM_BASE_URL` 与模型名；`doctor --live` 只读验证 `/models`；Ollama 本地可免 Key |
+| 真实模型卡住/输出截断 | 查 `LLM_MAX_OUTPUT_TOKENS`（当前 32768）与 `MULTIJ_REQUEST_TIMEOUT`；视图输出被截断时提示会要求拆分写入，后端可在 `app/` 下拆分模块；工具参数 JSON 被截断会作为失败写入保留供模型修正 |
+| 运行显示 failed/interrupted/cancelled | 控制台「继续运行」或 `multijagent resume <run_id>`；可加 `--note` 给恢复阶段说明；取消运行可再恢复，但不会被标为完成 |
+| 达到 Token 预算 | 运行失败并标注 `token_budget`；查看累计 Token，调整 `.env` 的 `LLM_MAX_TOTAL_TOKENS` 或换更小任务后 `resume`（预算不清零；0=不限额） |
+| 上下文被压缩/`context_compacted` | 正常行为：成功写入的轮次变成路径+字符数摘要；模型需 `read_file` 查看内容再重写，避免把大文件反复送入提示 |
+| 8765 被占用 | 平台自动选后续空闲端口或 `--port N` / `--port 0`；实际 URL 见 `deployment.json`、CLI 摘要与运行详情部署卡片 |
+| 控制台 401 / 登录门 | 设置了 `MULTIJ_ACCESS_TOKEN`；在登录页输入令牌（或 API 用 Bearer）。忘记令牌用进程环境变量查看/重启配置；不要在群里/日志里贴令牌 |
+| 导出失败 413 | workspace 超过 200MB；清理生成缓存/大文件或按需从工作区手动打包；导出本身不提供部分包 |
+| 新控制台启动后长跑 CLI 运行变 interrupted | v2 已按 `worker_pid` 跳过存活 owner；若 PID 被系统回收/跨主机共享 SQLite 不支持。确认运行进程仍存活后重启该运行或检查 worker |
+| 部署卡片“实例已停止” | 之前 `stop` 或机器重启；重新运行/恢复即可重新部署；停止不删证据 |
+| 中文输出在 PowerShell 重定向乱码 | 脚本已设置 `PYTHONUTF8=1`；手动先 `$env:PYTHONUTF8='1'; $env:PYTHONIOENCODING='utf-8'` |
+| Docker 命令连不上 daemon | Docker Desktop 未启动；不影响本机 Python 运行；启动后可 `docker compose up -d --build` |
+| `pip install -e ".[dev]"` 失败 | 检查 PyPI/网络；依赖仅 fastapi、uvicorn、httpx、pydantic、python-dotenv，开发额外 pytest、pytest-cov、ruff（可选 `browser` 额外 playwright） |
+| 离线时界面缺字体/图标 | 系统字体栈与内联 SVG，无外链；不同系统字形略有差异属预期 |
 
-查看某次运行：
+查看某次运行与导出：
 
 ```powershell
 .\.venv\Scripts\python.exe -m multijagent status
-.\.venv\Scripts\python.exe -m multijagent status run-20261229-150437-88f4d3
+.\.venv\Scripts\python.exe -m multijagent status run-20261229-152613-3bb0d3
+.\.venv\Scripts\python.exe -m multijagent export run-20261229-152613-3bb0d3 -o exports\real-run-delivery.zip
 ```
 
 ---
 
 ## 11. 文档与许可
 
-- [架构与工程说明](docs/architecture.md)：状态机、门禁、返工、沙箱、数据库、Provider、恢复、扩展指南
-- [安全与可信边界](docs/security.md)：密钥、Prompt injection、生成代码执行风险、生产化加固
+- [产品成熟度对标：DeepSeek Harness 0.3.0-rc.5](docs/product-maturity.md)：能力矩阵、真实差距（P0/P1/P2）与重新评估清单
+- [架构与工程说明](docs/architecture.md)：状态机、门禁、返工、沙箱、数据库、Provider、恢复、扩展；v2 增补见文末第 13 节
+- [安全与可信边界](docs/security.md)：密钥、Prompt injection、生成代码执行风险、访问保护、导出边界、生产化加固
+- [CHANGELOG](CHANGELOG.md)：2.0.0 的功能、修复与验证摘要
 - [示例运行快照说明](examples/sample-run/README.md)（源码、13 个产物、测试报告）
 - [示例工程运行手册](examples/sample-run/workspace/deploy/runbook.md)
-- [截图目录](docs/screenshots/)
-- `.env.example` 配置模板 · `scripts/` 快捷脚本 · `.github/workflows/ci.yml` CI
+- [截图目录](docs/screenshots/) · `.env.example` 配置模板 · `scripts/` 快捷脚本与浏览器 smoke · `.github/workflows/ci.yml`
 
-MIT License。欢迎把它当作多 Agent 工程化交付的起点，而不是终点。
+MIT License。Multi-JAgent 2.0 是一个有真实模型与真实交付证据的垂直多 Agent 交付控制平面；它不是 DeepSeek Harness 的等价替代，通用平台差距已如实列在产品成熟度文档中。

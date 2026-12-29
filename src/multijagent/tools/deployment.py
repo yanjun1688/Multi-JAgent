@@ -187,11 +187,12 @@ class DeploymentManager:
 
             if healthy:
                 checks.extend(self._run_smoke_checks(http, base_url))
-            all_checks_passed = healthy and all(check["passed"] for check in checks)
+            required_checks = [check for check in checks if not check.get("optional")]
+            all_checks_passed = healthy and len(required_checks) >= 2 and all(check["passed"] for check in required_checks)
             status = "healthy" if all_checks_passed else "unhealthy"
             error: str | None = None
             if not all_checks_passed:
-                failed_names = ", ".join(check["name"] for check in checks if not check["passed"])
+                failed_names = ", ".join(check["name"] for check in required_checks if not check["passed"])
                 error = last_error if not healthy else f"冒烟检查失败: {failed_names}"
         finally:
             http.close()
@@ -234,18 +235,32 @@ class DeploymentManager:
     def _run_smoke_checks(self, http: httpx.Client, base_url: str) -> list[dict[str, Any]]:
         checks: list[dict[str, Any]] = []
 
-        def checked(name: str, path: str, validator: Any) -> httpx.Response | None:
+        def checked(name: str, path: str, validator: Any, *, optional: bool = False) -> httpx.Response | None:
             started = time.perf_counter()
             try:
                 response = http.get(f"{base_url}{path}")
                 latency = round((time.perf_counter() - started) * 1000, 1)
                 passed, detail = validator(response)
-                checks.append({"name": name, "passed": bool(passed), "detail": detail, "latency_ms": latency})
+                checks.append(
+                    {
+                        "name": name,
+                        "passed": bool(passed),
+                        "optional": bool(optional),
+                        "detail": detail,
+                        "latency_ms": latency,
+                    }
+                )
                 return response
             except (httpx.HTTPError, ValueError) as exc:
                 latency = round((time.perf_counter() - started) * 1000, 1)
                 checks.append(
-                    {"name": name, "passed": False, "detail": f"{type(exc).__name__}: {exc}", "latency_ms": latency}
+                    {
+                        "name": name,
+                        "passed": False,
+                        "optional": bool(optional),
+                        "detail": f"{type(exc).__name__}: {exc}",
+                        "latency_ms": latency,
+                    }
                 )
                 return None
 
@@ -284,7 +299,11 @@ class DeploymentManager:
                 passed = response.status_code == 200 and isinstance(data, list)
                 return passed, f"HTTP {response.status_code} · {len(data) if isinstance(data, list) else '非数组'}"
 
-            checked("tickets_api", "/api/tickets", tickets_validator)
+            # DeskFlow v1 smoke probes are legacy, business-shaped and
+            # unauthenticated. They are optional evidence for other apps:
+            # a protected or differently-shaped /api/tickets must not mark a
+            # correctly running authenticated delivery unhealthy.
+            checked("tickets_api", "/api/tickets", tickets_validator, optional=True)
 
         if "get" in (paths.get("/api/stats") or {}):
 
@@ -296,7 +315,7 @@ class DeploymentManager:
                 passed = response.status_code == 200 and isinstance(data, dict) and "total" in data
                 return passed, f"HTTP {response.status_code} · total={data.get('total') if isinstance(data, dict) else 'n/a'}"
 
-            checked("stats_api", "/api/stats", stats_validator)
+            checked("stats_api", "/api/stats", stats_validator, optional=True)
 
         return checks
 

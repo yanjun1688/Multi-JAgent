@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -26,6 +27,31 @@ def _loads(raw: str | None, default: Any) -> Any:
         return json.loads(raw)
     except (TypeError, ValueError):
         return default
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+            if handle:
+                ctypes.windll.kernel32.CloseHandle(handle)
+                return True
+            return False
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _artifact_public(row: sqlite3.Row) -> dict[str, Any]:
@@ -104,6 +130,8 @@ class Database:
                     finished_at TEXT,
                     input_tokens INTEGER NOT NULL DEFAULT 0,
                     output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cancel_requested INTEGER NOT NULL DEFAULT 0,
+                    worker_pid INTEGER,
                     meta_json TEXT NOT NULL DEFAULT '{}'
                 );
 
@@ -155,6 +183,12 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
                 """
             )
+            # Additive, idempotent migration for databases created before v2.0.
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
+            if "cancel_requested" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
+            if "worker_pid" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN worker_pid INTEGER")
 
     # ------------------------------------------------------------------ runs
     def create_run(
@@ -207,6 +241,7 @@ class Database:
             "finished_at": row["finished_at"],
             "input_tokens": row["input_tokens"],
             "output_tokens": row["output_tokens"],
+            "cancel_requested": bool(row["cancel_requested"]),
             "meta": _loads(row["meta_json"], {}),
         }
 
@@ -298,7 +333,8 @@ class Database:
         with self._connect() as conn:
             conn.execute(
                 """
-                UPDATE runs SET status = 'queued', error = NULL, finished_at = NULL,
+                UPDATE runs SET status = 'queued', error = NULL, finished_at = NULL, cancel_requested = 0,
+                                worker_pid = NULL,
                                 updated_at = ? WHERE id = ?
                 """,
                 (now, run_id),
@@ -315,35 +351,87 @@ class Database:
                 (now, run_id),
             )
 
+    def request_cancel(self, run_id: str) -> bool:
+        now = utc_now()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE runs SET cancel_requested = 1, updated_at = ?
+                WHERE id = ? AND status IN ('queued', 'running')
+                """,
+                (now, run_id),
+            )
+            return bool(cursor.rowcount)
+
+    def is_cancel_requested(self, run_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT cancel_requested FROM runs WHERE id = ?", (run_id,)).fetchone()
+            return bool(row is not None and row["cancel_requested"])
+
+    def cancel_active_stage(self, run_id: str, summary: str = "用户取消运行") -> int:
+        now = utc_now()
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE stages SET status = 'cancelled', summary = ?, finished_at = ?, checks_json = '[]'
+                WHERE run_id = ? AND status = 'running'
+                """,
+                (summary[:2000], now, run_id),
+            )
+            return int(cursor.rowcount)
+
     def finish_run(self, run_id: str, status: str, error: str | None = None) -> None:
         now = utc_now()
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE runs SET status = ?, error = ?, finished_at = ?, updated_at = ?,
-                                current_stage = current_stage WHERE id = ?
+                                worker_pid = NULL WHERE id = ?
                 """,
                 (status, error, now, now, run_id),
             )
 
+    def set_worker_pid(self, run_id: str, pid: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET worker_pid = ?, updated_at = ? WHERE id = ?",
+                (int(pid), utc_now(), run_id),
+            )
+
+    def worker_alive(self, run_id: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT worker_pid FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None or row["worker_pid"] is None:
+                return False
+            return _pid_alive(int(row["worker_pid"]))
+
     def recover_interrupted(self) -> int:
         now = utc_now()
         with self._connect() as conn:
-            running = conn.execute(
-                "SELECT COUNT(*) FROM runs WHERE status IN ('queued', 'running')"
-            ).fetchone()[0]
-            conn.execute(
-                """
-                UPDATE runs SET status = 'interrupted', updated_at = ?,
-                       error = COALESCE(error, '服务进程中断，可从当前阶段恢复')
-                WHERE status IN ('queued', 'running')
-                """,
-                (now,),
-            )
-            conn.execute(
-                "UPDATE stages SET status = 'interrupted' WHERE status = 'running'"
-            )
-            return int(running)
+            rows = conn.execute(
+                "SELECT id, worker_pid FROM runs WHERE status IN ('queued', 'running')"
+            ).fetchall()
+            # A worker may live in another process (CLI + dashboard share SQLite).
+            # Only records without a live owner are stale and safe to interrupt.
+            stale = [
+                row["id"]
+                for row in rows
+                if row["worker_pid"] is None or not _pid_alive(int(row["worker_pid"]))
+            ]
+            for run_id in stale:
+                conn.execute(
+                    """
+                    UPDATE runs SET status = 'interrupted', updated_at = ?, worker_pid = NULL,
+                           error = COALESCE(error, '服务进程中断，可从当前阶段恢复')
+                    WHERE id = ? AND status IN ('queued', 'running')
+                    """,
+                    (now, run_id),
+                )
+                conn.execute(
+                    "UPDATE stages SET status = 'interrupted' WHERE run_id = ? AND status = 'running'",
+                    (run_id,),
+                )
+            return len(stale)
 
     def delete_run(self, run_id: str) -> None:
         with self._connect() as conn:
@@ -360,6 +448,19 @@ class Database:
                 """,
                 (input_tokens, output_tokens, utc_now(), run_id),
             )
+
+    def get_token_totals(self, run_id: str) -> dict[str, int]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT input_tokens, output_tokens FROM runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            if row is None:
+                return {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+            return {
+                "input_tokens": int(row["input_tokens"]),
+                "output_tokens": int(row["output_tokens"]),
+                "total_tokens": int(row["input_tokens"]) + int(row["output_tokens"]),
+            }
 
     # ---------------------------------------------------------------- stages
     def start_stage(self, run_id: str, stage_id: str) -> int:
@@ -512,6 +613,30 @@ class Database:
     def event_count(self, run_id: str) -> int:
         with self._connect() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM events WHERE run_id = ?", (run_id,)).fetchone()[0])
+
+    def get_events_after(self, run_id: str, after_id: int = 0, limit: int = 500) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE run_id = ? AND id > ? ORDER BY id LIMIT ?",
+                (run_id, max(0, int(after_id)), max(1, min(int(limit), 1000))),
+            ).fetchall()
+            return [_event_public(row) for row in rows]
+
+    def get_run_lifecycle(self, run_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, status, current_stage, updated_at, cancel_requested FROM runs WHERE id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "id": row["id"],
+                "status": row["status"],
+                "current_stage": row["current_stage"],
+                "updated_at": row["updated_at"],
+                "cancel_requested": bool(row["cancel_requested"]),
+            }
 
 
 # Re-exported for callers that only need hashing helpers.

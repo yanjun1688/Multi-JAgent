@@ -10,6 +10,7 @@ from typing import Any
 from .agents import AgentContext, DeliveryAgent, build_agent
 from .config import Settings
 from .db import Database
+from .errors import RunCancelled, TokenBudgetExceeded
 from .gates import evaluate_gate
 from .models import AgentResult, GateResult
 from .pipeline import STAGE_INDEX, STAGES, STAGES_BY_ID, StageSpec
@@ -56,7 +57,7 @@ class Orchestrator:
         self.gate_evaluator = gate_evaluator or evaluate_gate
 
     # ---------------------------------------------------------------- public
-    def run(self, run_id: str, *, resume: bool = False) -> dict[str, Any]:
+    def run(self, run_id: str, *, resume: bool = False, resume_note: str = "") -> dict[str, Any]:
         run = self.db.get_run(run_id)
         if run is None:
             raise OrchestratorError(f"运行不存在: {run_id}")
@@ -91,8 +92,26 @@ class Orchestrator:
         rework_budget = max(0, int(self.settings.max_rework_cycles))
         rework_cycle = 0
         feedback_by_stage: dict[str, list[str]] = {}
+        if resume and resume_note.strip() and start < len(STAGES):
+            note = resume_note.strip()[:4000]
+            target_stage = STAGES[start]
+            resumed_ids = [spec.id for spec in STAGES[start:]]
+            for spec in STAGES[start:]:
+                feedback_by_stage.setdefault(spec.id, []).append(
+                    "【操作者恢复说明（从本次恢复起点到后续阶段均应遵守）】\n" + note
+                )
+            self._emit(
+                run_id,
+                "run_resume_note",
+                f"操作者为从「{target_stage.name}」起的 {len(resumed_ids)} 个阶段提供了恢复说明。",
+                stage_id=target_stage.id,
+                agent=f"{target_stage.id}-agent",
+                data={"preview": note[:300], "applies_to": resumed_ids},
+            )
 
         while current_index < len(STAGES):
+            if self.db.is_cancel_requested(run_id):
+                return self._finish_cancelled(run_id, "用户已取消运行")
             stage = STAGES[current_index]
             snapshot = self.db.get_run(run_id)
             if snapshot is None:
@@ -136,9 +155,17 @@ class Orchestrator:
                 attempt=attempt,
                 feedback=feedback,
                 artifact_manifest=manifest,
+                is_cancelled=lambda: self.db.is_cancel_requested(run_id),
             )
 
-            result = self._run_agent(stage, context, toolbox)
+            try:
+                result = self._run_agent(stage, context, toolbox)
+            except RunCancelled:
+                return self._finish_cancelled(run_id, "用户已取消运行")
+            except TokenBudgetExceeded as exc:
+                return self._finish_budget_exceeded(run_id, stage.id, str(exc), attempt)
+            if self.db.is_cancel_requested(run_id):
+                return self._finish_cancelled(run_id, "用户已取消运行")
             gate_result: GateResult | None = None
             if result.status == "completed":
                 gate_result = self.gate_evaluator(
@@ -185,6 +212,8 @@ class Orchestrator:
                 agent=agent_slug,
                 data={"attempt": attempt, "failed_checks": failed_checks, "agent_status": result.status},
             )
+            if self.db.is_cancel_requested(run_id):
+                return self._finish_cancelled(run_id, "用户已取消运行")
 
             targets = self._choose_rework_targets(stage, result, failed_checks, run_id)
             if targets and rework_budget > 0:
@@ -251,6 +280,8 @@ class Orchestrator:
             provider = self.provider_factory()
             agent = self.agent_factory(stage.id)
             return agent.run(context, toolbox, provider)
+        except (RunCancelled, TokenBudgetExceeded):
+            raise
         except Exception as exc:  # noqa: BLE001 - a provider failure becomes a blocked, auditable stage
             message = f"{type(exc).__name__}: {exc}"
             return AgentResult(
@@ -264,6 +295,43 @@ class Orchestrator:
                     provider.close()
                 except Exception:  # noqa: BLE001 - cleanup must not mask the stage result
                     pass
+
+    def _finish_cancelled(self, run_id: str, reason: str) -> dict[str, Any]:
+        """Cooperative cancellation: stop any spawned instance and persist honestly."""
+        try:
+            self.deployment_manager.stop(run_id)
+        except Exception:  # noqa: BLE001 - cancel must succeed even when no deployment exists
+            pass
+        self.db.cancel_active_stage(run_id, reason)
+        self.db.finish_run(run_id, "cancelled", error=reason[:2000])
+        self._emit(run_id, "run_cancelled", f"运行已取消：{reason}", data={"reason": reason})
+        return self.db.get_run(run_id) or {}
+
+    def _finish_budget_exceeded(self, run_id: str, stage_id: str, reason: str, attempt: int) -> dict[str, Any]:
+        """Token budgets are a hard stop: fail honestly, never trigger rework loops."""
+        try:
+            self.deployment_manager.stop(run_id)
+        except Exception:  # noqa: BLE001
+            pass
+        checks = [
+            {
+                "name": "token_budget",
+                "label": "运行 Token 预算未超限",
+                "passed": False,
+                "detail": reason[:1000],
+            }
+        ]
+        self.db.fail_stage(run_id, stage_id, reason[:2000], checks)
+        self.db.finish_run(run_id, "failed", error=reason[:2000])
+        self._emit(
+            run_id,
+            "run_failed",
+            f"运行失败：{reason}",
+            stage_id=stage_id,
+            agent=f"{stage_id}-agent",
+            data={"reason": "token_budget", "attempt": attempt, "failed_checks": checks},
+        )
+        return self.db.get_run(run_id) or {}
 
     def _tool_emitter(self, run_id: str, stage: StageSpec) -> Callable[[str, str, dict[str, Any]], None]:
         def emit(event_type: str, message: str, data: dict[str, Any]) -> None:
