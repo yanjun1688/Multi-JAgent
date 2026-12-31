@@ -18,7 +18,15 @@ echo "== ruff =="
 echo "== compileall =="
 "$PYTHON" -m compileall -q src
 echo "== node syntax checks =="
-node --check src/multijagent/web/static/app.js
-node --check src/multijagent/demo_scenario/files/app/static/app.js
+shopt -s globstar nullglob
+js_files=(src/multijagent/web/static/**/*.js)
+if [[ ${#js_files[@]} -eq 0 ]]; then
+  echo "no frontend JavaScript files found" >&2
+  exit 1
+fi
+for js_file in "${js_files[@]}"; do
+  echo "node --check $js_file"
+  node --check "$js_file"
+done
 echo "== pytest (unit + integration; real local deployments) =="
 "$PYTHON" -m pytest tests -q

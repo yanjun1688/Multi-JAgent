@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,14 +8,14 @@ version = "2.0.0"
 description = "Dynamic Main Agent + SubAgent orchestration for software engineering tasks."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Multi-JAgent" }]
 keywords = ["agents", "devops", "orchestration", "fastapi", "llm"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Framework :: FastAPI",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -50,6 +50,8 @@ multijagent = [
   "web/static/*.html",
   "web/static/*.css",
   "web/static/*.js",
+  "web/static/js/*.js",
+  "web/static/assets/*",
 ]
 
 [tool.pytest.ini_options]
