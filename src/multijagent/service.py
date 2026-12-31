@@ -489,11 +489,22 @@ class RunService:
             if permission_mode is not None and permission_mode != run.get("permission_mode"):
                 self.db.set_run_permission_mode(run_id, permission_mode)
             self.db.set_run_queued(run_id)
-            self.db.add_event(
+            # Old runs have no durable transcript yet: adopt whatever the legacy
+            # reconstruction can see before appending the new turn.
+            if not self.db.has_conversation_turns(run_id):
+                self.db.seed_conversation_turns(run_id, list(run.get("conversation") or []))
+            queued_event = self.db.add_event(
                 run_id,
                 "run_followup_queued",
                 f"收到用户追问：{clean_msg[:140]}",
                 data={"preview": clean_msg[:300], "message": clean_msg},
+            )
+            self.db.append_conversation_turn(
+                run_id,
+                role="user",
+                kind="followup",
+                content=clean_msg,
+                ts=queued_event.get("ts"),
             )
             if background:
                 self._spawn(run_id, resume=False, event_sink=event_sink, followup=clean_msg, image_attachments=image_attachments)

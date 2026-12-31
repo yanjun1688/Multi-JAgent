@@ -314,6 +314,20 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id, stage_id);
                 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
 
+                -- Append-only user/assistant transcript. ``runs.messages_json`` is the
+                -- rolling LLM context and is rewritten by compaction; it must never be
+                -- used as the visible conversation history.
+                CREATE TABLE IF NOT EXISTS conversation_turns (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    ts TEXT,
+                    FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_conversation_turns_run ON conversation_turns(run_id, id);
+
                 CREATE TABLE IF NOT EXISTS subagents (
                     id TEXT PRIMARY KEY,
                     run_id TEXT NOT NULL,
@@ -530,7 +544,21 @@ class Database:
                     ).fetchall()
                 ]
             run["events"] = events
-            run["conversation"] = _extract_conversation(row, followup_events)
+            transcript = [
+                {
+                    "role": turn["role"],
+                    "kind": turn["kind"],
+                    "content": turn["content"],
+                    "ts": turn["ts"],
+                }
+                for turn in conn.execute(
+                    "SELECT role, kind, content, ts FROM conversation_turns WHERE run_id = ? ORDER BY id",
+                    (run_id,),
+                ).fetchall()
+            ]
+            # New runs (and backfilled ones) use the durable transcript. Runs created
+            # before this table existed still fall back to the legacy reconstruction.
+            run["conversation"] = transcript or _extract_conversation(row, followup_events)
             return run
 
     def delete_run(self, run_id: str) -> bool:
@@ -645,6 +673,71 @@ class Database:
                 return []
             loaded = _loads(row["messages_json"], [])
             return loaded if isinstance(loaded, list) else []
+
+    # -------------------------------------------------------- conversation log
+    # ``messages_json`` is a rolling prompt window: compact_history() and
+    # prune_successful_write_rounds() delete old messages from it. The public
+    # conversation must instead be append-only so old turns keep their position.
+    def list_conversation_turns(self, run_id: str) -> list[dict[str, Any]]:
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT role, kind, content, ts FROM conversation_turns WHERE run_id = ? ORDER BY id",
+                (run_id,),
+            ).fetchall()
+            return [
+                {"role": row["role"], "kind": row["kind"], "content": row["content"], "ts": row["ts"]}
+                for row in rows
+            ]
+
+    def has_conversation_turns(self, run_id: str) -> bool:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM conversation_turns WHERE run_id = ? LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            return row is not None
+
+    def append_conversation_turn(
+        self,
+        run_id: str,
+        *,
+        role: str,
+        kind: str,
+        content: str,
+        ts: str | None = None,
+    ) -> int | None:
+        text = str(content or "")
+        if not text.strip():
+            return None
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "INSERT INTO conversation_turns (run_id, role, kind, content, ts) VALUES (?, ?, ?, ?, ?)",
+                (run_id, role, kind, text, ts or utc_now()),
+            )
+            return int(cursor.lastrowid) if cursor.lastrowid is not None else None
+
+    def seed_conversation_turns(self, run_id: str, turns: list[dict[str, Any]]) -> int:
+        """Materialise a legacy conversation once, without overwriting a live transcript."""
+        with self._connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM conversation_turns WHERE run_id = ? LIMIT 1", (run_id,)
+            ).fetchone()
+            if exists is not None:
+                return 0
+            inserted = 0
+            for turn in turns:
+                if not isinstance(turn, dict):
+                    continue
+                role = turn.get("role")
+                content = str(turn.get("content") or "")
+                if role not in {"user", "assistant"} or not content.strip():
+                    continue
+                conn.execute(
+                    "INSERT INTO conversation_turns (run_id, role, kind, content, ts) VALUES (?, ?, ?, ?, ?)",
+                    (run_id, role, str(turn.get("kind") or ""), content, turn.get("ts")),
+                )
+                inserted += 1
+            return inserted
 
     def finish_run(self, run_id: str, status: str, error: str | None = None) -> None:
         now = utc_now()

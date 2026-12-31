@@ -1,4 +1,4 @@
-/* NEXUS · Multi-JAgent — User & RBAC Module View */
+/* Multi-JAgent — User & RBAC Module View */
 /*
  * 用户中心 / 成员管理视图（纯原生 JS，无外部依赖）
  * 导出：

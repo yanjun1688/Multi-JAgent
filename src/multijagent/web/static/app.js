@@ -1,4 +1,4 @@
-/* NEXUS · Multi-JAgent — Tix Enterprise Monochrome 3-Pane Workspace */
+/* Multi-JAgent — Tix Enterprise Monochrome 3-Pane Workspace */
 (() => {
   'use strict';
 
@@ -182,6 +182,8 @@
     scrollChatToBottom: false,
     lastRenderedRunId: null,
     optimisticMessages: {},
+    followupDrafts: {},             // runId -> 未发送的追问草稿（按会话隔离）
+    followupAttachmentsByRun: {},   // runId -> 未发送的附件（按会话隔离）
     followupDraft: '',
     followupSending: false,
     stoppingRunId: null,
@@ -381,7 +383,7 @@
     return `
       <aside class="tix-sider ${state.siderCollapsed ? 'is-collapsed' : ''}" aria-label="导航与会话">
         <div class="sider-brand">
-          <button class="brand-btn" type="button" data-action="set-nav" data-nav="chat" title="NEXUS · Multi-JAgent">
+          <button class="brand-btn" type="button" data-action="set-nav" data-nav="chat" title="Multi-JAgent">
             <span class="brand-mark">${icon('cpu', 15)}</span>
             <span class="brand-label">本地空间</span>
           </button>
@@ -505,7 +507,7 @@
         <div class="header-left">
           <span class="header-ws-chip">${icon('folder', 13)} <span>${escapeHtml(wsName)}</span></span>
           <span class="header-sep">/</span>
-          <h1 class="header-session-title">${run ? escapeHtml(run.title) : 'NEXUS 多智能体协同工作台'}</h1>
+          <h1 class="header-session-title">${run ? escapeHtml(run.title) : 'Multi-JAgent 多智能体协同工作台'}</h1>
         </div>
 
         <div class="header-team" role="toolbar" aria-label="AI 团队成员">
@@ -654,7 +656,7 @@
                 <div class="chat-assistant-head">
                   <span class="chat-assistant-brand">
                     <span class="chat-avatar">${icon('cpu', 12)}</span>
-                    <span>NEXUS</span>
+                    <span>Multi-JAgent</span>
                     <span class="subagent-meta">${escapeHtml(run.model)}</span>
                   </span>
                   <div class="chat-assistant-tools">
@@ -1129,7 +1131,7 @@
       return;
     }
     if (!state.meta) {
-      app.innerHTML = `<div class="boot-screen"><p class="boot-title">${escapeHtml(state.metaError || '正在连接 NEXUS…')}</p></div>`;
+      app.innerHTML = `<div class="boot-screen"><p class="boot-title">${escapeHtml(state.metaError || '正在连接 Multi-JAgent…')}</p></div>`;
       return;
     }
 
@@ -1210,8 +1212,49 @@
     if (state.eventSource) {
       state.eventSource.close();
       state.eventSource = null;
-      state.streamRunId = null;
     }
+    state.streamRunId = null;
+  }
+
+  function emptyLiveStream() {
+    return { active: false, agentLabel: '', reasoning: '', content: '', shellLines: [] };
+  }
+
+  // Every session owns its composer, stream and inspector data. ``state`` only
+  // holds the values for the *selected* run, so a switch must stash the old
+  // composer and drop every other run-scoped transient value.
+  function stashFollowupComposer() {
+    const rid = state.currentRun && state.currentRun.id;
+    if (!rid) return;
+    state.followupDrafts[rid] = state.followupDraft;
+    state.followupAttachmentsByRun[rid] = state.followupAttachments;
+  }
+
+  function loadFollowupComposer(runId) {
+    state.followupDraft = runId ? (state.followupDrafts[runId] || '') : '';
+    state.followupAttachments = runId ? (state.followupAttachmentsByRun[runId] || []) : [];
+  }
+
+  function resetRunScopedUi() {
+    state.wsFiles = [];
+    state.checkpoints = [];
+    state.pendingApprovals = [];
+    state.gitInfo = null;
+    state.gitDiffOpen = false;
+    state.expandedDiffs = {};
+    state.filesLoadedForRun = null;
+    state.gitLoadedForRun = null;
+    state.liveStream = emptyLiveStream();
+    state.followupSending = false;
+    state.selectedFilePath = null;
+    state.selectedFileContent = null;
+    state.selectedFileLoading = false;
+    state.xray = { ...state.xray, open: false, loading: false, data: null, error: null, expanded: {} };
+    state.artifact = { ...state.artifact, open: false, loading: false, record: null, error: null };
+    state.reworkOpen = false;
+    state.reworkNote = '';
+    state.reworkSending = false;
+    state.lastRenderSig = '';
   }
 
   function renderLiveStreamHtml() {
@@ -1275,7 +1318,7 @@
           state.liveStream.shellLines.push(d.text || '');
           if (state.liveStream.shellLines.length > 30) state.liveStream.shellLines.shift();
         } else if (d.type === 'llm_turn_done') {
-          state.liveStream = { active: false, agentLabel: '', reasoning: '', content: '', shellLines: [] };
+          state.liveStream = emptyLiveStream();
         }
         const slot = document.getElementById('live-stream-slot');
         if (slot) slot.innerHTML = renderLiveStreamHtml();
@@ -1286,29 +1329,35 @@
       try {
         const ev = JSON.parse(evt.data);
         if (ev.type === 'approval_required' || ev.type === 'approval_resolved') {
-          if (ev.type === 'approval_required') notifyDesktop('NEXUS · 等待高危操作审批', ev.message || '');
+          if (ev.type === 'approval_required') notifyDesktop('Multi-JAgent · 等待高危操作审批', ev.message || '');
           api(`/api/runs/${encodeURIComponent(runId)}/approvals`).then((list) => {
+            if (state.selectedRunId !== runId) return;
             state.pendingApprovals = Array.isArray(list) ? list : [];
             render();
           }).catch(() => {});
         } else if (ev.type === 'run_completed' || ev.type === 'circuit_breaker') {
-          notifyDesktop('NEXUS · 任务状态更新', ev.message || '');
+          notifyDesktop('Multi-JAgent · 任务状态更新', ev.message || '');
         }
       } catch (e) { /* ignore */ }
       clearTimeout(state.refreshTimer);
-      state.refreshTimer = setTimeout(() => selectRun(runId, { silent: true }), 220);
+      state.refreshTimer = setTimeout(() => {
+        if (state.selectedRunId === runId) selectRun(runId, { silent: true });
+      }, 220);
     };
     es.addEventListener('done', () => {
-      state.liveStream = { active: false, agentLabel: '', reasoning: '', content: '', shellLines: [] };
+      if (state.streamRunId !== runId) return;
+      state.liveStream = emptyLiveStream();
       closeStream();
-      selectRun(runId, { silent: true });
+      if (state.selectedRunId === runId) selectRun(runId, { silent: true });
     });
     es.addEventListener('stream_end', () => {
-      state.liveStream = { active: false, agentLabel: '', reasoning: '', content: '', shellLines: [] };
+      if (state.streamRunId !== runId) return;
+      state.liveStream = emptyLiveStream();
       closeStream();
-      selectRun(runId, { silent: true });
+      if (state.selectedRunId === runId) selectRun(runId, { silent: true });
     });
     es.onerror = () => {
+      if (state.streamRunId !== runId) return;
       closeStream();
     };
   }
@@ -1500,6 +1549,12 @@
   }
 
   async function selectRun(runId, { silent = false } = {}) {
+    const previousRunId = state.currentRun ? state.currentRun.id : state.selectedRunId;
+    if (previousRunId !== runId) {
+      stashFollowupComposer();
+      loadFollowupComposer(runId);
+      resetRunScopedUi();
+    }
     state.selectedRunId = runId;
     if (state.streamRunId && state.streamRunId !== runId) {
       closeStream();
@@ -2182,6 +2237,7 @@
         state.homeAttachments = state.homeAttachments.filter((a) => a.id !== aid);
       } else {
         state.followupAttachments = state.followupAttachments.filter((a) => a.id !== aid);
+        if (state.currentRun) state.followupAttachmentsByRun[state.currentRun.id] = state.followupAttachments;
       }
       render();
     } else if (act === 'open-xray') {
@@ -2227,6 +2283,7 @@
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       const target = (state.navView === 'home' || state.pendingAttachTarget === 'home') ? 'home' : 'chat';
+      const uploadRunId = state.currentRun ? state.currentRun.id : null;
       for (const f of files.slice(0, 4)) {
         try {
           const b64 = await new Promise((resolve, reject) => {
@@ -2240,7 +2297,13 @@
             body: JSON.stringify({ filename: f.name, content_base64: b64, mime_type: f.type || '' }),
           });
           if (target === 'home') state.homeAttachments = [...state.homeAttachments, uploaded];
-          else state.followupAttachments = [...state.followupAttachments, uploaded];
+          else if (uploadRunId && state.currentRun && state.currentRun.id === uploadRunId) {
+            state.followupAttachments = [...state.followupAttachments, uploaded];
+            state.followupAttachmentsByRun[uploadRunId] = state.followupAttachments;
+          } else if (uploadRunId) {
+            // 上传返回时用户已切到别的会话：附件只回填到原来的会话。
+            state.followupAttachmentsByRun[uploadRunId] = [...(state.followupAttachmentsByRun[uploadRunId] || []), uploaded];
+          }
         } catch (err) {
           showToast(err.message);
         }
@@ -2259,6 +2322,7 @@
     e.preventDefault();
     const file = imgItem.getAsFile();
     if (!file) return;
+    const pasteRunId = state.currentRun ? state.currentRun.id : null;
     try {
       const b64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -2275,7 +2339,12 @@
         }),
       });
       if (tid === 'home-input') state.homeAttachments = [...state.homeAttachments, uploaded];
-      else state.followupAttachments = [...state.followupAttachments, uploaded];
+      else if (pasteRunId && state.currentRun && state.currentRun.id === pasteRunId) {
+        state.followupAttachments = [...state.followupAttachments, uploaded];
+        state.followupAttachmentsByRun[pasteRunId] = state.followupAttachments;
+      } else if (pasteRunId) {
+        state.followupAttachmentsByRun[pasteRunId] = [...(state.followupAttachmentsByRun[pasteRunId] || []), uploaded];
+      }
       showToast('已粘贴图片附件');
       render();
     } catch (err) {
@@ -2459,11 +2528,14 @@
       const msg = state.followupDraft.trim();
       if (!msg) return;
       const runId = state.currentRun.id;
+      const pendingAttachments = state.followupAttachments;
       const opt = { role: 'user', kind: 'followup', content: msg, pending: true, ts: new Date().toISOString() };
       state.optimisticMessages[runId] = [...(state.optimisticMessages[runId] || []), opt];
-      const attIds = state.followupAttachments.map((a) => a.id);
+      const attIds = pendingAttachments.map((a) => a.id);
       state.followupDraft = '';
       state.followupAttachments = [];
+      state.followupDrafts[runId] = '';
+      state.followupAttachmentsByRun[runId] = [];
       state.followupSending = true;
       state.navView = 'chat';
       state.scrollChatToBottom = true;
@@ -2473,15 +2545,27 @@
           method: 'POST',
           body: JSON.stringify({ message: msg, attachment_ids: attIds }),
         });
-        state.followupSending = false;
-        showToast('已发送给 NEXUS');
-        await refreshAll(runId);
+        if (state.selectedRunId === runId) {
+          state.followupSending = false;
+          showToast('已发送给 Multi-JAgent');
+          await refreshAll(runId);
+        } else {
+          // 用户在请求期间切走了：只更新侧栏，不要把他拉回旧会话。
+          api('/api/runs?limit=60').then((runs) => {
+            if (Array.isArray(runs)) { state.runs = runs; render(); }
+          }).catch(() => {});
+        }
       } catch (err) {
         state.optimisticMessages[runId] = (state.optimisticMessages[runId] || []).filter((x) => x !== opt);
-        state.followupDraft = msg;
-        state.followupSending = false;
+        state.followupDrafts[runId] = msg;
+        state.followupAttachmentsByRun[runId] = pendingAttachments;
+        if (state.selectedRunId === runId) {
+          state.followupDraft = msg;
+          state.followupAttachments = pendingAttachments;
+          state.followupSending = false;
+          render();
+        }
         showToast(err.message);
-        render();
       }
     } else if (e.target.id === 'runtime-settings-form') {
       e.preventDefault();

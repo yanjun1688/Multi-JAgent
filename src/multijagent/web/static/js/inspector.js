@@ -1,4 +1,4 @@
-/* NEXUS · Multi-JAgent — Right Inspector & Context/Cache Telemetry */
+/* Multi-JAgent — Right Inspector & Context/Cache Telemetry */
 (() => {
   'use strict';
   window.MJ = window.MJ || {};

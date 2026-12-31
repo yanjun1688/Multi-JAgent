@@ -1,4 +1,4 @@
-/* NEXUS · Multi-JAgent — Workspace Secondary Views (Billing, Evals, Memory, Rules, MCP, Settings, Agents) */
+/* Multi-JAgent — Workspace Secondary Views (Billing, Evals, Memory, Rules, MCP, Settings, Agents) */
 (() => {
   'use strict';
   window.MJ = window.MJ || {};

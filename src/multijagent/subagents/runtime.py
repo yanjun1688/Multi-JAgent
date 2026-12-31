@@ -1392,6 +1392,12 @@ class SubAgentOrchestrator:
         if run["status"] == "completed" and not followup_message.strip():
             return run
 
+        # The visible transcript is append-only. On the first write for a legacy
+        # run, copy over what the old reconstruction could see; never rebuild it
+        # from the compacted prompt window again.
+        if not self.db.has_conversation_turns(run_id):
+            self.db.seed_conversation_turns(run_id, list(run.get("conversation") or []))
+
         self.db.mark_run_running(run_id)
         self.db.set_run_current_agent(run_id, "main-agent")
         if followup_message.strip():
@@ -1506,6 +1512,12 @@ class SubAgentOrchestrator:
             )
             self.db.save_run_messages(run_id, messages)
             final_response = str(terminal.get("final_response") or terminal.get("summary") or "任务已完成")
+            self.db.append_conversation_turn(
+                run_id,
+                role="assistant",
+                kind="reply",
+                content=final_response,
+            )
             self.db.set_run_final_response(run_id, final_response)
             self.db.set_run_current_agent(run_id, None)
             self.db.finish_run(run_id, "completed")

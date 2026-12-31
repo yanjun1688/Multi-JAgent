@@ -1,4 +1,4 @@
-/* NEXUS · Multi-JAgent — Shared Constants, Icons & Formatters */
+/* Multi-JAgent — Shared Constants, Icons & Formatters */
 (() => {
   'use strict';
   window.MJ = window.MJ || {};
