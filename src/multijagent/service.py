@@ -2,25 +2,120 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import mimetypes
 import os
+import re
+import shutil
 import threading
 import uuid
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .checkpoints import CheckpointManager
 from .config import Settings
 from .db import Database
-from .models import TaskBrief
-from .orchestrator import Orchestrator
-from .pipeline import STAGES
+from .evals import EvalRunner
+from .mcp_client import (
+    delete_mcp_server_config,
+    extract_auth_meta,
+    load_raw_mcp_entries,
+    mcp_config_path,
+    normalize_mcp_spec,
+    save_mcp_server_config,
+    test_mcp_server_spec,
+)
+from .memory import load_project_rules
+from .models import PermissionMode, TaskBrief
 from .providers import provider_model_label
-from .providers.demo import DEMO_MODEL, is_demo_brief, load_demo_brief
-from .storage import ArtifactStore
+from .sandbox import sandbox_status
+from .storage import ArtifactStore, StorageError, Workspace
+from .subagents import BUILTIN_PROFILES, SubAgentOrchestrator
+from .subagents.harness import AgentHarness
 from .tools import DeploymentManager, TestRunner
+from .tools.git_ops import git_status_and_diff
 
 EventSink = Callable[[dict[str, Any]], None]
+
+STARTER_GOALS: list[dict[str, Any]] = [
+    {
+        "id": "exec-brief",
+        "role": "老板 / 高管",
+        "label": "经营周报与决策简报",
+        "summary": "汇总业务指标、异常归因与下周关键决策建议，生成高管可读报告。",
+        "brief": {
+            "title": "本周经营复盘与高管决策简报",
+            "description": "请站在公司经营视角，输出一份结构化的周度经营复盘与下周决策简报模板，包含核心增长/利润指标、异常归因、跨部门阻塞项与需要拍板的 3 个关键决策，并保存为 executive-brief.md。",
+            "target_users": ["老板", "高管团队"],
+            "constraints": ["结论先行", "一页纸可读", "附行动责任人占位"],
+        },
+    },
+    {
+        "id": "ops-campaign",
+        "role": "运营",
+        "label": "活动复盘与用户留存方案",
+        "summary": "拆解拉新转化漏斗、流失节点与可立即执行的精细化运营动作。",
+        "brief": {
+            "title": "用户增长漏斗诊断与精细化运营方案",
+            "description": "请围绕新用户注册→激活→留存→复购全链路，设计一套可落地的运营诊断与提升方案，明确各环节核心指标、分层触达策略、A/B 实验设计及预期收益，并输出为 ops-playbook.md。",
+            "target_users": ["运营团队"],
+            "constraints": ["指标可量化", "拆解到具体触达动作"],
+        },
+    },
+    {
+        "id": "finance-audit",
+        "role": "财务",
+        "label": "预算对比与成本异常核查",
+        "summary": "梳理部门预算执行率、毛利波动原因与降本增效测算模型。",
+        "brief": {
+            "title": "月度预算执行分析与降本测算脚本",
+            "description": "请构建一个纯 Python 财务预算与成本异常核查工具（支持 CSV 导入、预算偏差率计算、超支项标记与 Markdown 财务简报生成），并附带完整的单元测试验证精度。",
+            "target_users": ["财务团队"],
+            "constraints": ["Decimal 精度计算", "附带 pytest 测试"],
+        },
+    },
+    {
+        "id": "sales-pitch",
+        "role": "销售",
+        "label": "大客户方案与异议应答库",
+        "summary": "生成 B2B 客户痛点拆解、ROI 测算表与高频价格异议应答话术。",
+        "brief": {
+            "title": "B2B 大客户攻坚方案与异议应答手册",
+            "description": "请为企业级 SaaS 销售团队编写一套大客户攻坚方案与高频异议应答手册，包含客户角色画像（CTO/采购/业务负责人）、ROI 测算框架、竞品对比话术与推进节奏表，保存为 sales-playbook.md。",
+            "target_users": ["销售团队"],
+            "constraints": ["可直接用于客户沟通", "包含具体对话话术"],
+        },
+    },
+    {
+        "id": "admin-sop",
+        "role": "行政",
+        "label": "公司制度规范与入职指引",
+        "summary": "输出清晰易懂的报销审批、采购流程与新员工首周入职清单。",
+        "brief": {
+            "title": "新员工入职 SOP 与日常行政审批指引",
+            "description": "请编写一份清晰友好的《新员工首周入职与行政审批指引》，覆盖设备领取、权限开通、差旅报销标准、采购申请流程与常用联系人模板，保存为 onboarding-sop.md。",
+            "target_users": ["行政团队", "全体员工"],
+            "constraints": ["语言友好", "步骤清单化"],
+        },
+    },
+    {
+        "id": "priority-queue",
+        "role": "研发 / CTO",
+        "label": "高并发模块设计与测试交付",
+        "summary": "架构设计、并发编码与 pytest 全量自测，交付可运行代码与报告。",
+        "brief": {
+            "title": "任务优先级计算与调度模块",
+            "description": "设计并实现一个轻量级任务优先级计算与调度模块，支持紧急度/重要度评分、防饥饿调度与完整单元测试。",
+            "target_users": ["研发团队"],
+            "constraints": ["纯 Python 实现", "附带 pytest 单元测试"],
+        },
+    },
+]
 
 
 class ServiceError(Exception):
@@ -40,8 +135,39 @@ def _new_run_id() -> str:
     return f"run-{stamp}-{uuid.uuid4().hex[:6]}"
 
 
+class LiveStreamHub:
+    """Thread-safe ephemeral ring buffer for streaming token & shell chunks per run."""
+
+    def __init__(self, max_per_run: int = 250) -> None:
+        self._lock = threading.Lock()
+        self._max = max(1, max_per_run)
+        self._seq = 0
+        self._buffers: dict[str, deque[dict[str, Any]]] = {}
+
+    def publish(self, run_id: str, payload: dict[str, Any]) -> None:
+        with self._lock:
+            self._seq += 1
+            item = {"seq": self._seq, **payload}
+            buf = self._buffers.get(run_id)
+            if buf is None:
+                buf = deque(maxlen=self._max)
+                self._buffers[run_id] = buf
+            buf.append(item)
+
+    def get_after(self, run_id: str, after_seq: int) -> list[dict[str, Any]]:
+        with self._lock:
+            buf = self._buffers.get(run_id)
+            if not buf:
+                return []
+            return [item for item in buf if int(item.get("seq") or 0) > after_seq]
+
+    def clear(self, run_id: str) -> None:
+        with self._lock:
+            self._buffers.pop(run_id, None)
+
+
 class RunService:
-    """Owns persistence, background execution, deployment and recovery."""
+    """Owns persistence, SubAgent execution, follow-up sessions, deployment and recovery."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -52,6 +178,8 @@ class RunService:
         self.test_runner = TestRunner(self.artifacts, settings.runs_dir)
         self.deployment_manager = DeploymentManager(settings, self.artifacts)
         self._threads: dict[str, threading.Thread] = {}
+        self._orchestrators: dict[str, SubAgentOrchestrator] = {}
+        self._live_hub = LiveStreamHub()
         self._lock = threading.RLock()
 
     # --------------------------------------------------------------- metadata
@@ -63,53 +191,64 @@ class RunService:
     def model_label(self) -> str:
         return provider_model_label(self.settings)
 
-    def demo_brief(self) -> TaskBrief:
-        return load_demo_brief()
-
     def validate_brief(self, brief: TaskBrief | dict[str, Any]) -> TaskBrief:
         if isinstance(brief, TaskBrief):
-            parsed = brief
-        elif isinstance(brief, dict):
+            return brief
+        if isinstance(brief, dict):
             try:
-                parsed = TaskBrief.model_validate(brief)
+                return TaskBrief.model_validate(brief)
             except Exception as exc:  # Pydantic ValidationError
-                raise ServiceError(f"需求输入不合法：{exc}") from exc
-        else:
-            raise ServiceError("需求输入必须是对象")
-        if self.settings.provider == "demo" and not is_demo_brief(parsed):
-            raise ServiceError(
-                "演示 Provider 仅支持内置示例任务「DeskFlow 内部 IT 服务台」。"
-                "请使用界面预置示例，或在 .env 中配置 MULTIJ_PROVIDER=openai 与相应模型后运行自定义需求。"
-            )
-        return parsed
+                raise ServiceError(f"任务输入不合法：{exc}") from exc
+        raise ServiceError("任务输入必须是对象")
 
     # ------------------------------------------------------------- operations
     def recover_interrupted(self) -> int:
         """Mark runs owned by a previous dashboard process as interrupted."""
         return self.db.recover_interrupted()
 
-    def create_run(self, brief: TaskBrief | dict[str, Any]) -> dict[str, Any]:
+    def create_run(
+        self,
+        brief: TaskBrief | dict[str, Any],
+        *,
+        workspace_path: str | None = None,
+        permission_mode: PermissionMode = "workspace_write",
+    ) -> dict[str, Any]:
+        if permission_mode not in {"read_only", "workspace_write", "full_access"}:
+            raise ServiceError(f"不支持的权限模式: {permission_mode}")
         parsed = self.validate_brief(brief)
         run_id = _new_run_id()
         run_dir = (self.settings.runs_dir / run_id).resolve()
-        workspace = run_dir / "workspace"
         runtime = run_dir / "runtime"
-        workspace.mkdir(parents=True, exist_ok=True)
         runtime.mkdir(parents=True, exist_ok=True)
+
+        if workspace_path and workspace_path.strip():
+            target_ws = self._prepare_workspace_dir(workspace_path)
+            workspace = target_ws
+        else:
+            workspace = run_dir / "workspace"
+            workspace.mkdir(parents=True, exist_ok=True)
+
         provider = "demo" if self.settings.provider == "demo" else "openai"
-        model = DEMO_MODEL if provider == "demo" else self.settings.model
+        model = "scripted-subagent-v1" if provider == "demo" else self.settings.model
         run = self.db.create_run(
             run_id=run_id,
             brief=parsed,
             provider=provider,
             model=model,
             workspace_path=str(workspace),
+            permission_mode=permission_mode,
         )
         self.db.add_event(
             run_id,
             "run_created",
-            f"运行已创建：{parsed.title}（{provider} · {model}）",
-            data={"title": parsed.title, "provider": provider, "model": model},
+            f"任务已创建：{parsed.title}（{provider} · {model}）",
+            data={
+                "title": parsed.title,
+                "provider": provider,
+                "model": model,
+                "workspace": str(workspace),
+                "permission_mode": permission_mode,
+            },
         )
         return run
 
@@ -117,16 +256,19 @@ class RunService:
         self,
         brief: TaskBrief | dict[str, Any],
         *,
+        workspace_path: str | None = None,
+        permission_mode: PermissionMode = "workspace_write",
         background: bool = True,
         event_sink: EventSink | None = None,
+        image_attachments: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
-        run = self.create_run(brief)
+        run = self.create_run(brief, workspace_path=workspace_path, permission_mode=permission_mode)
         run_id = run["id"]
         if background:
-            self._spawn(run_id, resume=False, event_sink=event_sink)
+            self._spawn(run_id, resume=False, event_sink=event_sink, image_attachments=image_attachments)
             return self.get_run(run_id)
         self.db.set_worker_pid(run_id, os.getpid())
-        self._execute_guarded(run_id, resume=False, event_sink=event_sink)
+        self._execute_guarded(run_id, resume=False, event_sink=event_sink, image_attachments=image_attachments)
         return self.get_run(run_id)
 
     def resume_run(
@@ -150,9 +292,9 @@ class RunService:
             if run["status"] in {"queued", "running"} or self._is_active(run_id):
                 raise ConflictError("该运行仍在进行中，不能重复恢复")
             if run["status"] == "completed":
-                raise ConflictError("该运行已经完成，无需恢复")
+                raise ConflictError("该运行已经完成，可使用 followup 继续追问或追加任务")
             self.db.set_run_queued(run_id)
-            self.db.add_event(run_id, "run_resume_queued", "收到恢复请求，准备从最早的未完成阶段继续。")
+            self.db.add_event(run_id, "run_resume_queued", "收到恢复请求，准备继续执行。")
             if background:
                 self._spawn(run_id, resume=True, event_sink=event_sink, note=resume_note)
                 return self.get_run(run_id)
@@ -160,15 +302,215 @@ class RunService:
         self._execute_guarded(run_id, resume=True, event_sink=event_sink, note=resume_note)
         return self.get_run(run_id)
 
+    @staticmethod
+    def _prepare_workspace_dir(raw_path: str) -> Path:
+        cleaned = raw_path.strip()
+        try:
+            target = Path(cleaned).expanduser().resolve()
+        except (OSError, ValueError) as exc:
+            raise ServiceError(f"工作区路径不合法: {exc}") from exc
+        if target.exists() and not target.is_dir():
+            raise ServiceError(f"指定路径已存在且不是目录: {target}")
+        if not target.exists():
+            anchor = Path(target.anchor) if target.anchor else None
+            if anchor is not None and not anchor.exists():
+                raise ServiceError(f"工作区所在磁盘或根目录不存在: {anchor}")
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise ServiceError(f"无法创建工作区目录 {target}: {exc}") from exc
+        return target
+
+    def set_workspace_path(self, run_id: str, workspace_path: str | None) -> dict[str, Any]:
+        with self._lock:
+            run = self._require_run(run_id)
+            if run["status"] in {"queued", "running"} or self._is_active(run_id):
+                raise ConflictError("运行进行中暂不支持切换工作区，请等待当前轮次结束或先停止")
+            if workspace_path and workspace_path.strip():
+                target = self._prepare_workspace_dir(workspace_path)
+                kind = "本地目录"
+            else:
+                target = (self.settings.runs_dir / run_id / "workspace").resolve()
+                target.mkdir(parents=True, exist_ok=True)
+                kind = "隔离沙盒"
+            updated = self.db.set_run_workspace(run_id, str(target))
+            if updated is None:
+                raise NotFoundError(f"未找到运行: {run_id}")
+            self.db.add_event(
+                run_id,
+                "workspace_changed",
+                f"工作区已切换为（{kind}）：{target}",
+                data={"workspace_path": str(target), "kind": kind},
+            )
+            return self.get_run(run_id)
+
+    def browse_workspace(self, path: str | None = None) -> dict[str, Any]:
+        runs_root = self.settings.runs_dir.resolve()
+        recent: list[str] = []
+        for item in self.db.list_runs(limit=50):
+            ws = str(item.get("workspace_path") or "").strip()
+            if not ws:
+                continue
+            try:
+                ws_path = Path(ws).resolve()
+            except (OSError, ValueError):
+                continue
+            if ws_path.is_relative_to(runs_root):
+                continue
+            if ws not in recent:
+                recent.append(ws)
+            if len(recent) >= 8:
+                break
+
+        roots: list[str] = []
+        if os.name == "nt":
+            import string
+
+            for letter in string.ascii_uppercase:
+                drive = f"{letter}:\\"
+                try:
+                    if Path(drive).exists():
+                        roots.append(drive)
+                except OSError:
+                    continue
+        else:
+            roots.append("/")
+
+        raw = (path or "").strip()
+        if not raw:
+            cwd = str(Path.cwd().resolve())
+            home = str(Path.home().resolve())
+            return {
+                "path": "",
+                "exists": True,
+                "is_dir": True,
+                "parent": None,
+                "dirs": [],
+                "cwd": cwd,
+                "home": home,
+                "roots": roots,
+                "recent": recent,
+            }
+
+        try:
+            target = Path(raw).expanduser().resolve()
+        except (OSError, ValueError) as exc:
+            raise ServiceError(f"路径不合法: {exc}") from exc
+
+        dirs: list[dict[str, str]] = []
+        if target.is_dir():
+            try:
+                entries = sorted(target.iterdir(), key=lambda p: p.name.lower())
+                for entry in entries:
+                    try:
+                        if entry.is_dir() and not entry.name.startswith("."):
+                            dirs.append({"name": entry.name, "path": str(entry)})
+                            if len(dirs) >= 80:
+                                break
+                    except OSError:
+                        continue
+            except OSError:
+                dirs = []
+        parent = str(target.parent) if target.parent != target else None
+        return {
+            "path": str(target),
+            "exists": target.exists(),
+            "is_dir": target.is_dir(),
+            "parent": parent,
+            "dirs": dirs,
+            "cwd": str(Path.cwd().resolve()),
+            "home": str(Path.home().resolve()),
+            "roots": roots,
+            "recent": recent,
+        }
+
+    def set_permission_mode(self, run_id: str, permission_mode: PermissionMode) -> dict[str, Any]:
+        if permission_mode not in {"read_only", "workspace_write", "full_access"}:
+            raise ServiceError(f"不支持的权限模式: {permission_mode}")
+        with self._lock:
+            run = self._require_run(run_id)
+            if run["status"] in {"queued", "running"} or self._is_active(run_id):
+                raise ConflictError("运行进行中暂不支持切换权限，请等待当前轮次结束或先取消")
+            updated = self.db.set_run_permission_mode(run_id, permission_mode)
+            if updated is None:
+                raise NotFoundError(f"未找到运行: {run_id}")
+            label_map = {
+                "read_only": "仅可查看",
+                "workspace_write": "工作区内修改",
+                "full_access": "完全权限",
+            }
+            self.db.add_event(
+                run_id,
+                "permission_changed",
+                f"工作区权限已切换为：{label_map[permission_mode]}（{permission_mode}）",
+                data={"permission_mode": permission_mode},
+            )
+            return updated
+
+    def rename_run(self, run_id: str, title: str) -> dict[str, Any]:
+        clean = (title or "").strip()
+        if not clean or len(clean) > 120:
+            raise ServiceError("会话名称需在 1 到 120 个字符之间")
+        with self._lock:
+            self._require_run(run_id)
+            updated = self.db.rename_run(run_id, clean)
+            if updated is None:
+                raise NotFoundError(f"未找到运行: {run_id}")
+            return updated
+
+    def followup_run(
+        self,
+        run_id: str,
+        message: str,
+        *,
+        permission_mode: PermissionMode | None = None,
+        background: bool = True,
+        event_sink: EventSink | None = None,
+        image_attachments: list[dict[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        run = self._require_run(run_id)
+        if permission_mode is not None and permission_mode not in {"read_only", "workspace_write", "full_access"}:
+            raise ServiceError(f"不支持的权限模式: {permission_mode}")
+        clean_msg = (message or "").strip()
+        if not clean_msg:
+            raise ServiceError("追问内容不能为空")
+        if len(clean_msg) > 8000:
+            raise ServiceError("追问内容不能超过 8000 个字符")
+        with self._lock:
+            if run["provider"] != self.settings.provider and not (
+                run["provider"] == "demo" and self.settings.provider == "openai"
+            ):
+                raise ConflictError(
+                    f"该运行由 {run['provider']} Provider 创建，当前配置为 {self.settings.provider}；"
+                    "请使用相同的 Provider 配置后再追问。"
+                )
+            if run["status"] in {"queued", "running"} or self._is_active(run_id):
+                raise ConflictError("该运行仍在进行中，请等待当前轮次完成后再发送追问")
+            if permission_mode is not None and permission_mode != run.get("permission_mode"):
+                self.db.set_run_permission_mode(run_id, permission_mode)
+            self.db.set_run_queued(run_id)
+            self.db.add_event(
+                run_id,
+                "run_followup_queued",
+                f"收到用户追问：{clean_msg[:140]}",
+                data={"preview": clean_msg[:300], "message": clean_msg},
+            )
+            if background:
+                self._spawn(run_id, resume=False, event_sink=event_sink, followup=clean_msg, image_attachments=image_attachments)
+                return self.get_run(run_id)
+        self.db.set_worker_pid(run_id, os.getpid())
+        self._execute_guarded(run_id, resume=False, event_sink=event_sink, followup=clean_msg, image_attachments=image_attachments)
+        return self.get_run(run_id)
+
     def get_run(self, run_id: str) -> dict[str, Any]:
         return self._require_run(run_id)
 
     def cancel_run(self, run_id: str) -> dict[str, Any]:
-        """Request cooperative cancellation of a queued/running delivery."""
+        """Request cooperative cancellation of a queued/running task."""
         with self._lock:
             run = self._require_run(run_id)
             if run["status"] not in {"queued", "running"}:
-                raise ConflictError("只有排队中或运行中的交付可以取消")
+                raise ConflictError("只有排队中或运行中的任务可以取消")
             if not self.db.request_cancel(run_id):
                 raise ConflictError("该运行已经结束，无法取消")
             self.db.add_event(
@@ -177,20 +519,657 @@ class RunService:
                 "已收到取消请求：将在当前模型调用或工具执行结束后安全停止。",
             )
             if not self._is_active(run_id) and not self.db.worker_alive(run_id):
-                # A record left in running/queued state without a worker in this process.
-                self.db.cancel_active_stage(run_id, "运行已取消")
                 self.db.finish_run(run_id, "cancelled", error="运行已取消（无活动工作线程）")
                 self.db.add_event(run_id, "run_cancelled", "运行已取消。")
             return self.get_run(run_id)
 
+    def delete_run(self, run_id: str) -> dict[str, Any]:
+        """Delete a non-running session from SQLite and remove its isolated run directory."""
+        with self._lock:
+            run = self._require_run(run_id)
+            if run["status"] in {"queued", "running"} or self._is_active(run_id):
+                raise ConflictError("任务正在运行中，请先停止后再删除")
+            try:
+                self.deployment_manager.stop(run_id)
+            except Exception:  # noqa: BLE001
+                pass
+            deleted = self.db.delete_run(run_id)
+            if not deleted:
+                raise NotFoundError(f"未找到运行: {run_id}")
+            run_dir = (self.settings.runs_dir / run_id).resolve()
+            runs_root = self.settings.runs_dir.resolve()
+            if run_dir.is_dir() and run_dir != runs_root and run_dir.is_relative_to(runs_root):
+                shutil.rmtree(run_dir, ignore_errors=True)
+            return {"ok": True, "deleted": run_id}
+
     def list_runs(self, limit: int = 100) -> list[dict[str, Any]]:
-        return self.db.list_runs(limit=limit)
+        runs = self.db.list_runs(limit=limit)
+        with self._lock:
+            active_orchs = dict(self._orchestrators)
+        for r in runs:
+            orch = active_orchs.get(r["id"])
+            rt = orch.active_runtime if orch is not None else None
+            r["pending_approvals"] = len(rt.approvals.list_pending()) if rt is not None else 0
+        return runs
+
+    def list_subagents(self, run_id: str) -> list[dict[str, Any]]:
+        self._require_run(run_id)
+        return self.db.list_subagents(run_id)
+
+    def get_subagent(self, run_id: str, subagent_id: str) -> dict[str, Any]:
+        self._require_run(run_id)
+        subagent = self.db.get_subagent(subagent_id)
+        if subagent is None or subagent["run_id"] != run_id:
+            raise NotFoundError(f"子代理不存在: {subagent_id}")
+        subagent["messages_log"] = self.db.list_subagent_messages(run_id, subagent_id)
+        return subagent
+
+    def cancel_subagent(self, run_id: str, subagent_id: str) -> dict[str, Any]:
+        self._require_run(run_id)
+        subagent = self.db.get_subagent(subagent_id)
+        if subagent is None or subagent["run_id"] != run_id:
+            raise NotFoundError(f"子代理不存在: {subagent_id}")
+        with self._lock:
+            orch = self._orchestrators.get(run_id)
+            runtime = orch.active_runtime if orch is not None else None
+        if runtime is not None:
+            return runtime.cancel_subagent(subagent_id)
+        if subagent["status"] in {"queued", "running", "waiting"}:
+            self.db.finish_subagent(
+                subagent_id,
+                status="cancelled",
+                summary="子代理已取消",
+                reply="子代理在运行前被取消。",
+                files_changed=subagent.get("files_changed", []),
+                artifacts=subagent.get("artifacts", []),
+                turns=subagent.get("turns", 0),
+                messages=[],
+                error="用户取消",
+            )
+            self.db.add_event(
+                run_id,
+                "subagent_cancelled",
+                f"已取消子代理 {subagent['role']}（{subagent_id}）",
+                stage_id=subagent_id,
+                agent=subagent_id,
+            )
+        return {"ok": True, "subagent_id": subagent_id, "status": "cancelled"}
+
+    def list_workspace_files(self, run_id: str) -> list[dict[str, Any]]:
+        run = self._require_run(run_id)
+        ws = Workspace(run["workspace_path"])
+        return ws.list_files(limit=400, max_depth=3, timeout_ms=600)
+
+    def read_workspace_file(self, run_id: str, relative_path: str) -> dict[str, Any]:
+        run = self._require_run(run_id)
+        ws = Workspace(run["workspace_path"])
+        try:
+            return ws.read_text(relative_path, max_chars=200_000)
+        except StorageError as exc:
+            raise NotFoundError(str(exc)) from exc
 
     def get_artifact(self, artifact_id: int) -> dict[str, Any]:
         record = self.artifacts.read_by_id(artifact_id)
         if record is None:
             raise NotFoundError(f"产物不存在: {artifact_id}")
         return record
+
+    def get_context_snapshot(self, run_id: str, step: int) -> dict[str, Any]:
+        run = self._require_run(run_id)
+        snap_dir = (self.settings.runs_dir / run_id / "runtime" / "llm_calls").resolve()
+        llm_events = [e for e in run.get("events", []) if e.get("type") == "llm_call"]
+        total_steps = len(llm_events)
+
+        def _load_step(s: int) -> dict[str, Any] | None:
+            p = snap_dir / f"{s}.json"
+            if p.is_file():
+                try:
+                    return json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return None
+            return None
+
+        cur = _load_step(step)
+        if cur is None:
+            # Graceful fallback for runs created before snapshot persistence
+            if 1 <= step <= total_steps:
+                ev = llm_events[step - 1]
+                d = ev.get("data") or {}
+                cur = {
+                    "step": step,
+                    "ts": ev.get("ts"),
+                    "agent_id": ev.get("agent") or "main-agent",
+                    "agent_label": d.get("agent_label") or ev.get("agent") or "main-agent",
+                    "turn": d.get("turn") or step,
+                    "model": run.get("model"),
+                    "prompt_tokens": d.get("prompt_tokens") or 0,
+                    "completion_tokens": d.get("completion_tokens") or 0,
+                    "cached_tokens": d.get("cached_tokens") or 0,
+                    "cache_hit_rate": d.get("cache_hit_rate") or 0.0,
+                    "duration_ms": d.get("duration_ms") or 0,
+                    "max_output_tokens": self.settings.max_output_tokens,
+                    "total_bytes": sum((d.get("buckets") or {}).values()),
+                    "buckets": d.get("buckets") or {},
+                    "system_hash": "",
+                    "tools_hash": "",
+                    "system_messages": [],
+                    "messages": [],
+                    "tools": [],
+                }
+            else:
+                raise NotFoundError(f"找不到第 {step} 步模型调用快照")
+
+        # Find previous step of the same agent_id for accurate diff & cache attribution
+        prev: dict[str, Any] | None = None
+        for s in range(step - 1, 0, -1):
+            cand = _load_step(s)
+            if cand is not None and cand.get("agent_id") == cur.get("agent_id"):
+                prev = cand
+                break
+
+        cur_msgs = cur.get("messages") or []
+        prev_msgs = (prev.get("messages") or []) if prev else []
+        prefix_reused = 0
+        for cm, pm in zip(cur_msgs, prev_msgs, strict=False):
+            if cm.get("hash") == pm.get("hash"):
+                prefix_reused += 1
+            else:
+                break
+
+        for idx, cm in enumerate(cur_msgs):
+            cm["reused"] = idx < prefix_reused
+
+        system_changed = bool(prev and prev.get("system_hash") != cur.get("system_hash"))
+        tools_changed = bool(prev and prev.get("tools_hash") != cur.get("tools_hash"))
+        delta_messages = (len(cur_msgs) - len(prev_msgs)) if prev else len(cur_msgs)
+        delta_tokens = (int(cur.get("prompt_tokens") or 0) - int(prev.get("prompt_tokens") or 0)) if prev else int(cur.get("prompt_tokens") or 0)
+        cur_hit = float(cur.get("cache_hit_rate") or 0.0)
+        prev_hit = float(prev.get("cache_hit_rate") or 0.0) if prev else None
+        cur_cached = int(cur.get("cached_tokens") or 0)
+        prev_cached = int(prev.get("cached_tokens") or 0) if prev else 0
+
+        if prev is None:
+            attribution = {
+                "kind": "cold_start",
+                "title": "本步缓存归因：首次调用冷启动",
+                "detail": f"{cur.get('agent_label')} 首次调用模型 {cur.get('model')}，正在建立前缀缓存基线。",
+            }
+        elif prev_hit is not None and (prev_hit - cur_hit) >= 0.15 and prev_cached > 0 and cur_cached >= int(prev_cached * 0.85):
+            attribution = {
+                "kind": "large_append",
+                "title": "本步缓存归因：前缀命中，新增内容较多",
+                "detail": (
+                    f"已缓存前缀由 {prev_cached} 增至 {cur_cached} tok（KV 前缀未失效），"
+                    f"因本步新增约 {max(0, delta_tokens)} tok 导致命中占比临时稀释。"
+                ),
+            }
+        elif prev_hit is not None and (prev_hit - cur_hit) >= 0.15 and prev_cached > 0 and cur_cached < int(prev_cached * 0.85):
+            if system_changed or tools_changed:
+                reason = "系统提示词或工具声明发生变化，导致前缀缓存失效重建。"
+            elif delta_messages < 0 or prefix_reused < len(prev_msgs) - 1:
+                reason = "触发上下文压缩或历史裁剪，前缀哈希变化导致缓存重算。"
+            else:
+                reason = "上游模型网关缓存过期或路由节点切换，前缀重新建立。"
+            attribution = {
+                "kind": "cache_break",
+                "title": "本步缓存归因：前缀缓存回退",
+                "detail": reason,
+            }
+        else:
+            attribution = {
+                "kind": "cache_hit",
+                "title": "本步缓存归因：前缀稳定命中",
+                "detail": f"与第 {prev.get('step')} 步相比系统提示词与工具声明未变，前缀 {prefix_reused}/{len(cur_msgs)} 条消息完全复用。",
+            }
+
+        cur["total_steps"] = max(total_steps, step)
+        cur["prev_step"] = prev.get("step") if prev else None
+        cur["prev_hit_rate"] = prev_hit
+        cur["system_changed"] = system_changed
+        cur["tools_changed"] = tools_changed
+        cur["prefix_reused_count"] = prefix_reused
+        cur["delta_messages"] = delta_messages
+        cur["delta_tokens"] = delta_tokens
+        cur["attribution"] = attribution
+        return cur
+
+    def publish_live(self, run_id: str, payload: dict[str, Any]) -> None:
+        self._live_hub.publish(run_id, payload)
+
+    def get_live_after(self, run_id: str, after_seq: int) -> list[dict[str, Any]]:
+        return self._live_hub.get_after(run_id, after_seq)
+
+    def list_checkpoints(self, run_id: str) -> list[dict[str, Any]]:
+        self._require_run(run_id)
+        cp_dir = Path(self.settings.runs_dir) / run_id / "runtime" / "checkpoints"
+        if not cp_dir.is_dir():
+            return []
+        return CheckpointManager(cp_dir).list_checkpoints()
+
+    def rollback_checkpoint(self, run_id: str, cp_id: str) -> dict[str, Any]:
+        with self._lock:
+            run = self._require_run(run_id)
+            if run["status"] in {"queued", "running"} or self._is_active(run_id):
+                raise ConflictError("运行进行中不能回滚文件，请先停止当前运行")
+            cp_dir = Path(self.settings.runs_dir) / run_id / "runtime" / "checkpoints"
+            if not cp_dir.is_dir():
+                raise NotFoundError(f"找不到检查点: {cp_id}")
+            try:
+                res = CheckpointManager(cp_dir).rollback_to(cp_id)
+            except KeyError as exc:
+                raise NotFoundError(str(exc)) from exc
+            self.db.add_event(
+                run_id,
+                "checkpoint_rolled_back",
+                f"已回滚至 {cp_id}（恢复 {len(res['restored_files'])} 个，删除 {len(res['deleted_files'])} 个）",
+                data=res,
+            )
+            return res
+
+    def list_pending_approvals(self, run_id: str) -> list[dict[str, Any]]:
+        self._require_run(run_id)
+        with self._lock:
+            orch = self._orchestrators.get(run_id)
+            runtime = orch.active_runtime if orch is not None else None
+        if runtime is None:
+            return []
+        return runtime.approvals.list_pending()
+
+    def resolve_approval(self, run_id: str, approval_id: str, decision: str) -> dict[str, Any]:
+        self._require_run(run_id)
+        with self._lock:
+            orch = self._orchestrators.get(run_id)
+            runtime = orch.active_runtime if orch is not None else None
+        if runtime is None:
+            raise ConflictError("当前运行已结束，无法处理审批")
+        try:
+            return runtime.approvals.resolve(approval_id, decision)
+        except KeyError as exc:
+            raise NotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    # ------------------------------------------------- P1: memory / mcp / git / attachments
+    def list_memories(self, *, scope: str | None = None, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        return self.db.list_memories(scope=scope, query=query, limit=limit)
+
+    def save_memory(self, *, scope: str, content: str, category: str = "general") -> dict[str, Any]:
+        try:
+            return self.db.save_memory(scope=scope, content=content, category=category)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+
+    def delete_memory(self, memory_id: str) -> dict[str, Any]:
+        if not self.db.delete_memory(memory_id):
+            raise NotFoundError(f"找不到记忆: {memory_id}")
+        return {"ok": True, "deleted": memory_id}
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        """List distinct real local project directories (excluding temporary run sandboxes)."""
+        runs_root = self.settings.runs_dir.resolve()
+        app_root = self.settings.root.resolve()
+        ordered: list[Path] = [app_root]
+        seen: set[Path] = {app_root}
+        session_counts: dict[Path, int] = {}
+        memory_counts: dict[Path, int] = {}
+
+        for item in self.db.list_runs(limit=200):
+            ws = str(item.get("workspace_path") or "").strip()
+            if not ws:
+                continue
+            try:
+                p = Path(ws).resolve()
+            except (OSError, ValueError):
+                continue
+            if p.is_relative_to(runs_root):
+                continue
+            session_counts[p] = session_counts.get(p, 0) + 1
+            if p not in seen:
+                seen.add(p)
+                ordered.append(p)
+
+        for mem in self.db.list_memories(limit=300):
+            sc = str(mem.get("scope") or "").strip()
+            if not sc or sc == "global":
+                continue
+            try:
+                p = Path(sc).resolve()
+            except (OSError, ValueError):
+                continue
+            if p.is_relative_to(runs_root):
+                continue
+            memory_counts[p] = memory_counts.get(p, 0) + 1
+            if p not in seen:
+                seen.add(p)
+                ordered.append(p)
+
+        projects: list[dict[str, Any]] = []
+        for p in ordered:
+            exists = p.exists()
+            has_rules = bool(load_project_rules(p)["sources"]) if exists else False
+            projects.append(
+                {
+                    "path": str(p),
+                    "name": p.name or str(p),
+                    "is_default": p == app_root,
+                    "exists": exists,
+                    "has_rules": has_rules,
+                    "has_mcp": mcp_config_path(p).is_file(),
+                    "memory_count": memory_counts.get(p, 0),
+                    "session_count": session_counts.get(p, 0),
+                }
+            )
+        return projects
+
+    def get_project_rules(self, workspace_path: str | None = None) -> dict[str, Any]:
+        target = Path(workspace_path).resolve() if (workspace_path and workspace_path.strip()) else self.settings.root.resolve()
+        loaded = load_project_rules(target) if target.exists() else {"sources": [], "content": ""}
+        primary = target / "AGENTS.md"
+        primary_content = ""
+        if primary.is_file():
+            try:
+                primary_content = primary.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                primary_content = ""
+        return {
+            "workspace_path": str(target),
+            "project_name": target.name or str(target),
+            "sources": loaded["sources"],
+            "content": loaded["content"],
+            "primary_file": str(primary),
+            "primary_content": primary_content,
+        }
+
+    def save_project_rules(
+        self,
+        *,
+        workspace_path: str | None = None,
+        content: str = "",
+        filename: str = "AGENTS.md",
+    ) -> dict[str, Any]:
+        allowed = {"AGENTS.md", "CLAUDE.md", ".cursorrules", ".multijagent/rules/project.md"}
+        if filename not in allowed:
+            raise ServiceError(f"不支持的规则文件名: {filename}")
+        target = Path(workspace_path).resolve() if (workspace_path and workspace_path.strip()) else self.settings.root.resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        out_file = (target / filename).resolve()
+        if not out_file.is_relative_to(target):
+            raise ServiceError("规则文件路径越界")
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(content, encoding="utf-8")
+        return self.get_project_rules(str(target))
+
+    def _format_mcp_entry(
+        self,
+        name: str,
+        spec: dict[str, Any],
+        *,
+        scope: str,
+        scope_path: Path,
+        probe: bool = False,
+    ) -> dict[str, Any]:
+        transport = "http" if spec.get("url") else "stdio"
+        auth_meta = extract_auth_meta(spec) if transport == "http" else {
+            "auth_type": "none",
+            "auth_header_name": "",
+            "has_auth": False,
+            "masked_auth": "",
+            "headers_keys": [],
+        }
+        disabled = bool(spec.get("disabled", False))
+        item: dict[str, Any] = {
+            "name": name,
+            "scope": scope,
+            "scope_path": str(scope_path),
+            "scope_name": "全局" if scope == "global" else (scope_path.name or str(scope_path)),
+            "transport": transport,
+            "url": str(spec.get("url") or ""),
+            "command": str(spec.get("command") or ""),
+            "args": [str(a) for a in (spec.get("args") or [])],
+            "env_keys": sorted(str(k) for k in (spec.get("env") or {})) if isinstance(spec.get("env"), dict) else [],
+            "disabled": disabled,
+            "connected": None,
+            "tool_count": 0,
+            "tools": [],
+            "latency_ms": None,
+            "error": None,
+            **auth_meta,
+        }
+        if probe and not disabled:
+            res = test_mcp_server_spec(name, spec, scope_path)
+            item["connected"] = res["connected"]
+            item["tool_count"] = res["tool_count"]
+            item["tools"] = [t["name"] for t in res["tools"]]
+            item["latency_ms"] = res["latency_ms"]
+            item["error"] = res["error"]
+        return item
+
+    def list_mcp_servers(self, workspace_path: str | None = None, *, probe: bool = False) -> list[dict[str, Any]]:
+        app_root = self.settings.root.resolve()
+        rows: list[dict[str, Any]] = []
+        for name, spec in load_raw_mcp_entries(app_root).items():
+            rows.append(self._format_mcp_entry(name, spec, scope="global", scope_path=app_root, probe=probe))
+        if workspace_path and workspace_path.strip():
+            ws = Path(workspace_path).resolve()
+            if ws != app_root:
+                for name, spec in load_raw_mcp_entries(ws).items():
+                    rows.append(self._format_mcp_entry(name, spec, scope="project", scope_path=ws, probe=probe))
+        return rows
+
+    def save_mcp_server(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ServiceError("MCP 服务名称不能为空")
+        scope = str(payload.get("scope") or "global").strip().lower()
+        if scope not in {"global", "project"}:
+            raise ServiceError("scope 必须为 global 或 project")
+        if scope == "global":
+            base_dir = self.settings.root.resolve()
+        else:
+            ws = str(payload.get("workspace_path") or "").strip()
+            if not ws:
+                raise ServiceError("项目级 MCP 必须指定项目目录")
+            base_dir = Path(ws).resolve()
+        existing = load_raw_mcp_entries(base_dir).get(name)
+        try:
+            spec = normalize_mcp_spec(payload, existing=existing)
+            saved = save_mcp_server_config(base_dir, name, spec)
+        except ValueError as exc:
+            raise ServiceError(str(exc)) from exc
+        return self._format_mcp_entry(name, saved, scope=scope, scope_path=base_dir, probe=False)
+
+    def delete_mcp_server(self, name: str, *, scope: str = "global", workspace_path: str | None = None) -> dict[str, Any]:
+        base_dir = self.settings.root.resolve() if scope == "global" else Path(workspace_path or self.settings.root).resolve()
+        if not delete_mcp_server_config(base_dir, name):
+            raise NotFoundError(f"找不到 MCP 服务: {name}")
+        return {"ok": True, "deleted": name, "scope": scope}
+
+    def test_mcp_server(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name") or "mcp-probe").strip() or "mcp-probe"
+        scope = str(payload.get("scope") or "global").strip().lower()
+        ws = str(payload.get("workspace_path") or "").strip()
+        base_dir = self.settings.root.resolve() if scope == "global" or not ws else Path(ws).resolve()
+        existing = load_raw_mcp_entries(base_dir).get(name)
+        if not payload.get("url") and not payload.get("command") and existing is not None:
+            spec = existing
+        else:
+            try:
+                spec = normalize_mcp_spec(payload, existing=existing)
+            except ValueError as exc:
+                return {
+                    "ok": False,
+                    "connected": False,
+                    "name": name,
+                    "transport": str(payload.get("transport") or "http"),
+                    "latency_ms": 0,
+                    "tool_count": 0,
+                    "tools": [],
+                    "error": str(exc),
+                }
+        return test_mcp_server_spec(name, spec, base_dir)
+
+    def get_run_git_info(self, run_id: str) -> dict[str, Any]:
+        run = self._require_run(run_id)
+        return git_status_and_diff(run["workspace_path"])
+
+    def get_run_rules(self, run_id: str) -> dict[str, Any]:
+        run = self._require_run(run_id)
+        return load_project_rules(run["workspace_path"])
+
+    # ------------------------------------------------- P2: analytics / users / evals
+    def get_usage_analytics(self) -> dict[str, Any]:
+        data = self.db.get_usage_analytics()
+        data["sandbox"] = sandbox_status(self.settings)
+        data["harness"] = AgentHarness.policy_summary()
+        return data
+
+    @property
+    def user_service(self) -> Any:
+        """懒加载用户模块服务（P3），复用同一个 ``Database`` 实例与连接策略。"""
+        cached = getattr(self, "_user_service", None)
+        if cached is None:
+            from .users.service import UserService
+
+            cached = UserService(self.settings, self.db)
+            self._user_service = cached
+        return cached
+
+    def list_users(self) -> list[dict[str, Any]]:
+        return self.db.list_users()
+
+    def create_user(
+        self,
+        *,
+        username: str,
+        password: str,
+        role: str = "member",
+        department: str = "研发部",
+    ) -> dict[str, Any]:
+        try:
+            return self.db.create_user(username=username, password=password, role=role, department=department)
+        except Exception as exc:  # noqa: BLE001
+            raise ServiceError(f"创建用户失败: {exc}") from exc
+
+    def run_eval_suite(self, suite: str = "default") -> dict[str, Any]:
+        runner = EvalRunner(self)
+        return runner.run_suite(suite=suite)
+
+    def list_eval_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+        return self.db.list_eval_runs(limit=limit)
+
+    def list_eval_cases(self, limit: int = 100) -> list[dict[str, Any]]:
+        return self.db.list_eval_cases(limit=limit)
+
+    def collect_failed_eval_cases(self, limit: int = 50) -> dict[str, Any]:
+        return self.db.collect_failed_runs_as_eval_cases(limit=limit)
+
+    def delete_eval_case(self, case_id: str) -> dict[str, Any]:
+        if not self.db.delete_eval_case(case_id):
+            raise NotFoundError(f"找不到评测用例: {case_id}")
+        return {"ok": True, "deleted": case_id}
+
+    def save_attachment(self, *, filename: str, content_base64: str, mime_type: str = "") -> dict[str, Any]:
+        raw_b64 = (content_base64 or "").strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception as exc:  # noqa: BLE001
+            raise ServiceError(f"附件 Base64 解码失败: {exc}") from exc
+        if len(raw_bytes) > 8 * 1024 * 1024:
+            raise ServiceError("单个附件不能超过 8 MB")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename or "upload.bin").name).strip("._") or "upload.bin"
+        att_id = f"att-{uuid.uuid4().hex[:10]}"
+        uploads_dir = (self.settings.data_dir / "uploads").resolve()
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dest = uploads_dir / f"{att_id}_{safe_name}"
+        dest.write_bytes(raw_bytes)
+
+        guessed = mime_type.strip() or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        is_image = guessed.startswith("image/")
+        is_text = (not is_image) and (b"\x00" not in raw_bytes[:4096])
+        text_preview = raw_bytes.decode("utf-8", errors="replace")[:12_000] if is_text else ""
+        kind = "image" if is_image else ("text" if is_text else "binary")
+        meta = {
+            "id": att_id,
+            "name": safe_name,
+            "mime_type": guessed,
+            "size": len(raw_bytes),
+            "kind": kind,
+            "path": str(dest),
+            "text_preview": text_preview,
+        }
+        (uploads_dir / f"{att_id}.meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return meta
+
+    def format_attachments_note(self, attachment_ids: list[str]) -> str:
+        if not attachment_ids:
+            return ""
+        uploads_dir = (self.settings.data_dir / "uploads").resolve()
+        blocks: list[str] = []
+        for aid in attachment_ids[:8]:
+            meta_file = uploads_dir / f"{re.sub(r'[^A-Za-z0-9_-]', '', aid)}.meta.json"
+            if not meta_file.is_file():
+                continue
+            try:
+                m = json.loads(meta_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if m.get("kind") == "text" and m.get("text_preview"):
+                blocks.append(f"### 附件 `{m['name']}` ({m['size']} B, 本地路径: `{m['path']}`)\n```\n{m['text_preview']}\n```")
+            else:
+                blocks.append(f"### 附件 `{m['name']}` ({m['mime_type']}, {m['size']} B, 本地路径: `{m['path']}`)")
+        return ("\n\n【用户附加文件】\n" + "\n\n".join(blocks)) if blocks else ""
+
+    def load_image_attachments(self, attachment_ids: list[str]) -> list[dict[str, str]]:
+        if not attachment_ids:
+            return []
+        uploads_dir = (self.settings.data_dir / "uploads").resolve()
+        images: list[dict[str, str]] = []
+        for aid in attachment_ids[:4]:
+            meta_file = uploads_dir / f"{re.sub(r'[^A-Za-z0-9_-]', '', aid)}.meta.json"
+            if not meta_file.is_file():
+                continue
+            try:
+                m = json.loads(meta_file.read_text(encoding="utf-8"))
+                if m.get("kind") != "image":
+                    continue
+                img_path = Path(str(m.get("path") or ""))
+                if not img_path.is_file() or img_path.stat().st_size > 4 * 1024 * 1024:
+                    continue
+                b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+                mime = str(m.get("mime_type") or "image/png")
+                images.append({"name": str(m.get("name") or "image.png"), "mime_type": mime, "data_url": f"data:{mime};base64,{b64}"})
+            except (OSError, ValueError):
+                continue
+        return images
+
+    def update_runtime_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        overrides: dict[str, Any] = {}
+        if "planner_model" in updates and updates["planner_model"] is not None:
+            overrides["planner_model"] = str(updates["planner_model"]).strip()
+        if "fast_model" in updates and updates["fast_model"] is not None:
+            overrides["fast_model"] = str(updates["fast_model"]).strip()
+        if "max_cost_usd" in updates and updates["max_cost_usd"] is not None:
+            overrides["max_cost_usd"] = max(0.0, float(updates["max_cost_usd"]))
+        if "require_approval" in updates and updates["require_approval"] is not None:
+            overrides["require_approval"] = bool(updates["require_approval"])
+        if "allow_shell" in updates and updates["allow_shell"] is not None:
+            overrides["allow_shell"] = bool(updates["allow_shell"])
+        if "sandbox_mode" in updates and updates["sandbox_mode"] is not None:
+            mode = str(updates["sandbox_mode"]).strip().lower()
+            if mode not in {"process", "docker"}:
+                raise ServiceError("sandbox_mode 仅支持 process 或 docker")
+            overrides["sandbox_mode"] = mode
+        if "allowed_domains" in updates and updates["allowed_domains"] is not None:
+            raw_domains = updates["allowed_domains"]
+            if isinstance(raw_domains, str):
+                overrides["allowed_domains"] = tuple(d.strip().lower() for d in raw_domains.split(",") if d.strip())
+            elif isinstance(raw_domains, list):
+                overrides["allowed_domains"] = tuple(str(d).strip().lower() for d in raw_domains if str(d).strip())
+        if overrides:
+            self.settings = self.settings.with_overrides(**overrides)
+        return self.settings.public_dict()
 
     def stop_run(self, run_id: str) -> dict[str, Any]:
         self._require_run(run_id)
@@ -216,10 +1195,26 @@ class RunService:
         thread = self._threads.get(run_id)
         return bool(thread is not None and thread.is_alive())
 
-    def _spawn(self, run_id: str, *, resume: bool, event_sink: EventSink | None, note: str = "") -> None:
+    def _spawn(
+        self,
+        run_id: str,
+        *,
+        resume: bool,
+        event_sink: EventSink | None,
+        note: str = "",
+        followup: str = "",
+        image_attachments: list[dict[str, str]] | None = None,
+    ) -> None:
         def target() -> None:
             try:
-                self._execute_guarded(run_id, resume=resume, event_sink=event_sink, note=note)
+                self._execute_guarded(
+                    run_id,
+                    resume=resume,
+                    event_sink=event_sink,
+                    note=note,
+                    followup=followup,
+                    image_attachments=image_attachments,
+                )
             finally:
                 with self._lock:
                     current = self._threads.get(run_id)
@@ -233,19 +1228,40 @@ class RunService:
         thread.start()
 
     def _execute_guarded(
-        self, run_id: str, *, resume: bool, event_sink: EventSink | None, note: str = ""
+        self,
+        run_id: str,
+        *,
+        resume: bool,
+        event_sink: EventSink | None,
+        note: str = "",
+        followup: str = "",
+        image_attachments: list[dict[str, str]] | None = None,
     ) -> None:
         try:
-            orchestrator = Orchestrator(
+            sub_orch = SubAgentOrchestrator(
                 self.settings,
                 self.db,
                 self.artifacts,
                 test_runner=self.test_runner,
                 deployment_manager=self.deployment_manager,
                 event_sink=event_sink,
+                live_sink=lambda payload: self.publish_live(run_id, payload),
             )
-            orchestrator.run(run_id, resume=resume, resume_note=note)
-        except Exception as exc:  # noqa: BLE001 - final safety net before a worker thread exits
+            with self._lock:
+                self._orchestrators[run_id] = sub_orch
+            try:
+                sub_orch.run(
+                    run_id,
+                    resume=resume,
+                    resume_note=note,
+                    followup_message=followup,
+                    image_attachments=image_attachments,
+                )
+            finally:
+                with self._lock:
+                    self._orchestrators.pop(run_id, None)
+                self._live_hub.clear(run_id)
+        except Exception as exc:  # noqa: BLE001
             run = self.db.get_run(run_id)
             if run is not None and run["status"] not in {"completed", "failed"}:
                 message = f"编排器异常：{type(exc).__name__}: {exc}"[:2000]
@@ -257,7 +1273,7 @@ class RunService:
                             event_sink(event)
                         except Exception:  # noqa: BLE001
                             pass
-                except Exception:  # noqa: BLE001 - last-resort persistence failure
+                except Exception:  # noqa: BLE001
                     pass
 
     # ------------------------------------------------------------------- views
@@ -266,24 +1282,10 @@ class RunService:
             "app": "Multi-JAgent",
             "version": __version__,
             "provider": self.settings.public_dict(),
-            "demo_brief": self.demo_brief().model_dump(),
-            "stages": [
-                {
-                    "id": stage.id,
-                    "order": stage.order,
-                    "name": stage.name,
-                    "english_name": stage.english_name,
-                    "agent_name": stage.agent_name,
-                    "agent_id": f"{stage.id}-agent",
-                    "monogram": stage.monogram,
-                    "mission": stage.mission,
-                    "tools": list(stage.tools),
-                    "deliverables": list(stage.required_artifacts) + list(stage.required_files),
-                    "accent": stage.accent,
-                }
-                for stage in STAGES
-            ],
+            "subagent_profiles": [profile.to_public_dict() for profile in BUILTIN_PROFILES.values()],
+            "starter_goals": STARTER_GOALS,
             "stats": self.public_stats(),
+            "harness": AgentHarness.policy_summary(),
         }
 
     def public_stats(self) -> dict[str, Any]:
@@ -292,6 +1294,7 @@ class RunService:
         completed = sum(1 for run in runs if run["status"] == "completed")
         failed = sum(1 for run in runs if run["status"] == "failed")
         artifacts = sum(int(run.get("artifact_count") or 0) for run in runs)
+        subagents = sum(int(run.get("subagent_count") or 0) for run in runs)
         return {
             "runs": total,
             "completed": completed,
@@ -299,6 +1302,7 @@ class RunService:
             "active": sum(1 for run in runs if run["status"] in {"queued", "running"}),
             "success_rate": round(completed / total * 100, 1) if total else 0.0,
             "artifacts": artifacts,
+            "subagents": subagents,
             "input_tokens": sum(int(run.get("input_tokens") or 0) for run in runs),
             "output_tokens": sum(int(run.get("output_tokens") or 0) for run in runs),
         }

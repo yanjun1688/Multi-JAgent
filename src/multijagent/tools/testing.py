@@ -35,7 +35,7 @@ class TestRunner:
         self.runs_dir = Path(runs_dir).resolve()
         self.timeout = timeout
 
-    def run(self, *, run_id: str, stage_id: str, version: int, workspace: str | Path) -> dict[str, Any]:
+    def run(self, *, run_id: str, stage_id: str, version: int, workspace: str | Path, target: str = "") -> dict[str, Any]:
         ws = Path(workspace).resolve()
         run_dir = self.runs_dir / run_id
         runtime_dir = run_dir / "runtime"
@@ -47,11 +47,20 @@ class TestRunner:
         started_wall = utc_now()
         started = time.perf_counter()
         tests_dir = ws / "tests"
+        clean_target = (target or "").strip()
+        if clean_target:
+            raw_path, _, node_suffix = clean_target.partition("::")
+            resolved_target = (ws / raw_path).resolve()
+            if not resolved_target.is_relative_to(ws):
+                return {"ok": False, "error": f"测试目标越界: {clean_target}"}
+            pytest_target = f"{resolved_target}::{node_suffix}" if node_suffix else str(resolved_target)
+        else:
+            pytest_target = str(tests_dir)
         command = [
             sys.executable,
             "-m",
             "pytest",
-            str(tests_dir),
+            pytest_target,
             "-q",
             "--color=no",
             "-p",
@@ -60,7 +69,13 @@ class TestRunner:
             str(junit_path),
         ]
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(ws) + os.pathsep + env.get("PYTHONPATH", "")
+        py_paths = [str(ws)]
+        src_dir = ws / "src"
+        if src_dir.is_dir():
+            py_paths.insert(0, str(src_dir))
+        if env.get("PYTHONPATH"):
+            py_paths.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = os.pathsep.join(py_paths)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"

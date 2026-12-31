@@ -52,13 +52,13 @@ def build_run_export(db: Database, runs_dir: str | Path, run_id: str) -> tuple[b
         )
 
     readme = (
-        "Multi-JAgent delivery bundle\n"
-        "============================\n\n"
+        "Multi-JAgent SubAgent delivery bundle\n"
+        "=====================================\n\n"
         f"Run: {run_id}\n"
         f"Title: {run.get('title', '')}\n"
         f"Status: {run.get('status', '')}\n\n"
         "Contents:\n"
-        "  run-summary.json  - run, stages, gate checks, artifact metadata and audit events\n"
+        "  run-summary.json  - run, subagents, messages, artifact metadata and audit events\n"
         "  artifacts/        - every versioned evidence artifact (docs, reports, deployment record)\n"
         "  workspace/        - the delivered source project (secrets, caches and local DBs excluded)\n\n"
         "No API keys, .env files, SQLite databases, logs or runtime state are included.\n"

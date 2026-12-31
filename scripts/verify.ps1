@@ -20,9 +20,13 @@ Write-Host "== compileall =="
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "== node syntax checks =="
-node --check src/multijagent/web/static/app.js
+node --check src/multijagent/web/static/js/constants.js
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-node --check src/multijagent/demo_scenario/files/app/static/app.js
+node --check src/multijagent/web/static/js/inspector.js
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+node --check src/multijagent/web/static/js/views_workspace.js
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+node --check src/multijagent/web/static/app.js
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "== pytest (unit + integration; real local deployments) =="

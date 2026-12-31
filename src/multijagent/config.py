@@ -27,13 +27,31 @@ class Settings:
     history_char_budget: int = 120_000
     max_total_tokens: int = 2_000_000
     max_turns: int = 16
-    max_rework_cycles: int = 2
     request_timeout: float = 180.0
     host: str = "127.0.0.1"
     port: int = 8787
     deploy_host: str = "127.0.0.1"
     deploy_port: int = 8765
     access_token: str = ""
+    max_subagent_depth: int = 2
+    max_concurrent_subagents: int = 4
+    max_subagents_per_run: int = 20
+    subagent_max_turns: int = 24
+    main_agent_max_turns: int = 32
+    allow_shell: bool = False
+    planner_model: str = ""
+    fast_model: str = ""
+    max_cost_usd: float = 0.0
+    require_approval: bool = False
+    sandbox_mode: str = "process"
+    docker_image: str = "python:3.11-slim"
+    allowed_domains: tuple[str, ...] = ()
+    # ---- 用户模块（P3）：自注册 / 会话 / 登录锁定 / Cookie 安全开关
+    allow_self_register: bool = True
+    session_ttl_hours: int = 12
+    lockout_threshold: int = 5
+    lockout_minutes: int = 10
+    cookie_secure: bool = False
 
     @property
     def db_path(self) -> Path:
@@ -47,7 +65,7 @@ class Settings:
         """Safe-to-display configuration; never includes the API key."""
         return {
             "provider": self.provider,
-            "model": "scripted-deskflow-v1" if self.is_demo else self.model,
+            "model": "scripted-subagent-v1" if self.is_demo else self.model,
             "base_url": None if self.is_demo else self.base_url,
             "api_key_configured": bool(self.api_key),
             "temperature": self.temperature,
@@ -55,10 +73,22 @@ class Settings:
             "history_char_budget": self.history_char_budget,
             "max_total_tokens": self.max_total_tokens,
             "max_turns": self.max_turns,
-            "max_rework_cycles": self.max_rework_cycles,
             "deploy_host": self.deploy_host,
             "deploy_port": self.deploy_port,
             "auth_required": bool(self.access_token),
+            "max_subagent_depth": self.max_subagent_depth,
+            "max_concurrent_subagents": self.max_concurrent_subagents,
+            "max_subagents_per_run": self.max_subagents_per_run,
+            "subagent_max_turns": self.subagent_max_turns,
+            "main_agent_max_turns": self.main_agent_max_turns,
+            "allow_shell": self.allow_shell,
+            "planner_model": self.planner_model,
+            "fast_model": self.fast_model,
+            "max_cost_usd": self.max_cost_usd,
+            "require_approval": self.require_approval,
+            "sandbox_mode": self.sandbox_mode,
+            "docker_image": self.docker_image,
+            "allowed_domains": list(self.allowed_domains),
             "root": str(self.root),
         }
 
@@ -84,6 +114,13 @@ def _read_float(name: str, default: float) -> float:
         return float(raw)
     except ValueError as exc:
         raise ValueError(f"环境变量 {name} 必须是数字，当前值: {raw!r}") from exc
+
+
+def _read_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _read_int_alias(names: tuple[str, ...], default: int) -> int:
@@ -156,13 +193,37 @@ def load_settings(root: str | Path | None = None) -> Settings:
             _read_int_alias(("LLM_MAX_TOTAL_TOKENS", "MULTIJ_MAX_TOTAL_TOKENS"), 2_000_000),
         ),
         max_turns=max(4, _read_int("MULTIJ_MAX_TURNS", 16)),
-        max_rework_cycles=max(0, _read_int("MULTIJ_MAX_REWORK_CYCLES", 2)),
         request_timeout=max(5.0, _read_float("MULTIJ_REQUEST_TIMEOUT", 180.0)),
         host=os.getenv("MULTIJ_HOST", "127.0.0.1").strip() or "127.0.0.1",
         port=_read_int("MULTIJ_PORT", 8787),
         deploy_host=os.getenv("MULTIJ_DEPLOY_HOST", "127.0.0.1").strip() or "127.0.0.1",
         deploy_port=_read_int("MULTIJ_DEPLOY_PORT", 8765),
         access_token=os.getenv("MULTIJ_ACCESS_TOKEN", "").strip(),
+        max_subagent_depth=max(1, _read_int("MULTIJ_MAX_SUBAGENT_DEPTH", 2)),
+        max_concurrent_subagents=max(1, _read_int("MULTIJ_MAX_CONCURRENT_SUBAGENTS", 4)),
+        max_subagents_per_run=max(1, _read_int("MULTIJ_MAX_SUBAGENTS_PER_RUN", 20)),
+        subagent_max_turns=max(4, _read_int("MULTIJ_SUBAGENT_MAX_TURNS", 16)),
+        main_agent_max_turns=max(4, _read_int("MULTIJ_MAIN_AGENT_MAX_TURNS", 24)),
+        allow_shell=_read_bool("MULTIJ_ALLOW_SHELL", False),
+        planner_model=(os.getenv("LLM_PLANNER_MODEL", "").strip() or os.getenv("MULTIJ_PLANNER_MODEL", "").strip()),
+        fast_model=(os.getenv("LLM_FAST_MODEL", "").strip() or os.getenv("MULTIJ_FAST_MODEL", "").strip()),
+        max_cost_usd=max(0.0, _read_float("LLM_MAX_COST_USD", _read_float("MULTIJ_MAX_COST_USD", 0.0))),
+        require_approval=_read_bool(
+            "MULTIJ_REQUIRE_APPROVAL",
+            provider == "openai" and not _read_bool("MULTIJ_AUTO_APPROVE", False),
+        ),
+        sandbox_mode=(os.getenv("MULTIJ_SANDBOX_MODE", "process").strip().lower() or "process"),
+        docker_image=(os.getenv("MULTIJ_DOCKER_IMAGE", "python:3.11-slim").strip() or "python:3.11-slim"),
+        allowed_domains=tuple(
+            d.strip().lower()
+            for d in os.getenv("MULTIJ_ALLOWED_DOMAINS", "").split(",")
+            if d.strip()
+        ),
+        allow_self_register=_read_bool("MULTIJ_ALLOW_SELF_REGISTER", True),
+        session_ttl_hours=max(1, _read_int("MULTIJ_SESSION_TTL_HOURS", 12)),
+        lockout_threshold=max(2, _read_int("MULTIJ_LOCKOUT_THRESHOLD", 5)),
+        lockout_minutes=max(1, _read_int("MULTIJ_LOCKOUT_MINUTES", 10)),
+        cookie_secure=_read_bool("MULTIJ_COOKIE_SECURE", False),
     )
     if settings.provider == "openai" and not settings.base_url.startswith(("http://", "https://")):
         raise ValueError("MULTIJ_BASE_URL 必须以 http:// 或 https:// 开头")

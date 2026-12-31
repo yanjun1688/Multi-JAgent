@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from .base import LLMProvider, LLMResponse, ProviderError, ToolCall
+from .base import LLMProvider, LLMResponse, ProviderError, StreamCancelled, ToolCall
 
 _RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
 
@@ -30,7 +30,7 @@ class OpenAICompatibleProvider(LLMProvider):
         temperature: float = 0.2,
         timeout: float = 180.0,
         max_tokens: int = 8192,
-        max_retries: int = 2,
+        max_retries: int = 3,
         client: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -90,6 +90,132 @@ class OpenAICompatibleProvider(LLMProvider):
             raise ProviderError(f"模型服务没有响应: {last_error}")
         return self._parse_response(response)
 
+    def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        on_delta: Callable[[dict[str, Any]], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
+    ) -> LLMResponse:
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_buffers: dict[int, dict[str, str]] = {}
+        finish_reason = ""
+        raw_usage: dict[str, Any] = {}
+        emitted_any = False
+
+        for attempt in range(self.max_retries + 1):
+            if is_cancelled is not None and is_cancelled():
+                raise StreamCancelled("运行已取消")
+            try:
+                with self._client.stream("POST", self.endpoint, headers=self._headers(), json=payload) as response:
+                    if response.status_code in {400, 422} and not emitted_any:
+                        # Gateway may not support stream_options or streaming; fall back cleanly.
+                        return self.chat(messages, tools)
+                    if response.status_code in _RETRYABLE_STATUS and attempt < self.max_retries and not emitted_any:
+                        response.read()
+                        if is_cancelled is not None and is_cancelled():
+                            raise StreamCancelled("运行已取消")
+                        self._sleep(self._retry_delay(attempt, response))
+                        continue
+                    if response.status_code >= 400:
+                        response.read()
+                        raise self._http_error(response)
+
+                    for line in response.iter_lines():
+                        if is_cancelled is not None and is_cancelled():
+                            raise StreamCancelled("运行已取消")
+                        if not line:
+                            continue
+                        text_line = line.strip()
+                        if not text_line.startswith("data:"):
+                            continue
+                        data_str = text_line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except ValueError:
+                            continue
+                        if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                            raw_usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        if choice.get("finish_reason"):
+                            finish_reason = str(choice["finish_reason"])
+                        delta = choice.get("delta") or {}
+                        r_chunk = delta.get("reasoning_content")
+                        if isinstance(r_chunk, str) and r_chunk:
+                            reasoning_parts.append(r_chunk)
+                            emitted_any = True
+                            if on_delta is not None:
+                                on_delta({"kind": "reasoning", "text": r_chunk})
+                        c_chunk = delta.get("content")
+                        if isinstance(c_chunk, str) and c_chunk:
+                            content_parts.append(c_chunk)
+                            emitted_any = True
+                            if on_delta is not None:
+                                on_delta({"kind": "content", "text": c_chunk})
+                        for tc in delta.get("tool_calls") or []:
+                            idx = int(tc.get("index", 0))
+                            buf = tool_buffers.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                            if tc.get("id"):
+                                buf["id"] = str(tc["id"])
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                buf["name"] += str(fn["name"])
+                            if fn.get("arguments"):
+                                buf["arguments"] += str(fn["arguments"])
+                            emitted_any = True
+                            if on_delta is not None:
+                                on_delta(
+                                    {
+                                        "kind": "tool_call_delta",
+                                        "tool_name": buf["name"],
+                                        "text": str(fn.get("arguments") or ""),
+                                    }
+                                )
+                break
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if emitted_any:
+                    raise ProviderError(f"流式响应中断: {type(exc).__name__}: {exc}") from exc
+                if attempt < self.max_retries:
+                    self._sleep(min(2.0**attempt, 8.0))
+                    continue
+                return self.chat(messages, tools)
+
+        raw_calls = [
+            {
+                "id": tool_buffers[idx]["id"] or f"call_{idx}",
+                "function": {
+                    "name": tool_buffers[idx]["name"],
+                    "arguments": tool_buffers[idx]["arguments"] or "{}",
+                },
+            }
+            for idx in sorted(tool_buffers)
+        ]
+        return LLMResponse(
+            content="".join(content_parts),
+            tool_calls=self._parse_tool_calls(raw_calls),
+            usage=self._normalize_usage(raw_usage),
+            reasoning_content="".join(reasoning_parts),
+            finish_reason=finish_reason,
+        )
+
     @staticmethod
     def _retry_delay(attempt: int, response: httpx.Response) -> float:
         raw = response.headers.get("retry-after", "").strip()
@@ -115,6 +241,57 @@ class OpenAICompatibleProvider(LLMProvider):
             hint = "模型返回了错误"
         return ProviderError(f"模型服务 HTTP {response.status_code}: {hint}. {detail}")
 
+    @staticmethod
+    def _parse_tool_calls(raw_calls: list[dict[str, Any]]) -> list[ToolCall]:
+        calls: list[ToolCall] = []
+        for index, raw_call in enumerate(raw_calls):
+            function = raw_call.get("function") or {}
+            name = function.get("name") or ""
+            raw_arguments = function.get("arguments") or "{}"
+            call_id = raw_call.get("id") or f"call_{index}"
+            try:
+                if isinstance(raw_arguments, str):
+                    cleaned = raw_arguments.strip()
+                    if cleaned.startswith("```"):
+                        cleaned = cleaned.strip("`").lstrip("json").strip()
+                    arguments = json.loads(cleaned)
+                else:
+                    arguments = raw_arguments
+                if not isinstance(arguments, dict):
+                    raise ValueError("工具参数必须是 JSON 对象")
+                calls.append(ToolCall(id=call_id, name=name, arguments=arguments))
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                calls.append(
+                    ToolCall(
+                        id=call_id,
+                        name=name,
+                        arguments={},
+                        parse_error=f"工具参数解析失败: {exc}",
+                    )
+                )
+        return calls
+
+    @staticmethod
+    def _normalize_usage(usage: dict[str, Any]) -> dict[str, int]:
+        prompt_tokens = max(0, int(usage.get("prompt_tokens") or 0))
+        completion_tokens = max(0, int(usage.get("completion_tokens") or 0))
+        details = usage.get("prompt_tokens_details") or {}
+        raw_cached = int(
+            usage.get("prompt_cache_hit_tokens")
+            or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+            or usage.get("cache_read_input_tokens")
+            or 0
+        )
+        cached_tokens = max(0, min(prompt_tokens, raw_cached))
+        cache_miss_tokens = prompt_tokens - cached_tokens
+        return {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": max(prompt_tokens + completion_tokens, int(usage.get("total_tokens") or 0)),
+            "cached_tokens": cached_tokens,
+            "cache_miss_tokens": cache_miss_tokens,
+        }
+
     def _parse_response(self, response: httpx.Response) -> LLMResponse:
         try:
             body = response.json()
@@ -129,32 +306,8 @@ class OpenAICompatibleProvider(LLMProvider):
         if isinstance(content, list):
             # Some gateways return typed content parts.
             content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
-        calls: list[ToolCall] = []
-        for index, raw_call in enumerate(message.get("tool_calls") or []):
-            function = raw_call.get("function") or {}
-            name = function.get("name") or ""
-            raw_arguments = function.get("arguments") or "{}"
-            call_id = raw_call.get("id") or f"call_{index}"
-            try:
-                arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
-                if not isinstance(arguments, dict):
-                    raise ValueError("工具参数必须是 JSON 对象")
-                calls.append(ToolCall(id=call_id, name=name, arguments=arguments))
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                calls.append(
-                    ToolCall(
-                        id=call_id,
-                        name=name,
-                        arguments={},
-                        parse_error=f"工具参数解析失败: {exc}",
-                    )
-                )
-        usage = body.get("usage") or {}
-        normalized_usage = {
-            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
-            "completion_tokens": int(usage.get("completion_tokens") or 0),
-            "total_tokens": int(usage.get("total_tokens") or 0),
-        }
+        calls = self._parse_tool_calls(message.get("tool_calls") or [])
+        normalized_usage = self._normalize_usage(body.get("usage") or {})
         return LLMResponse(
             content=str(content),
             tool_calls=calls,

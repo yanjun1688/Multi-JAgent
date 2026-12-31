@@ -1,24 +1,23 @@
-"""Typed contracts shared by agents, the orchestrator and the HTTP API."""
+"""Typed contracts shared by Main Agent, SubAgents, persistence, and the HTTP API."""
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-StageStatus = Literal["pending", "running", "completed", "failed", "blocked", "interrupted", "cancelled"]
 RunStatus = Literal["queued", "running", "completed", "failed", "interrupted", "cancelled"]
-AgentStatus = Literal["completed", "blocked"]
-REWORKABLE_STAGES = ("requirements", "product", "ui_design", "frontend", "backend", "qa", "devops")
+SubAgentStatus = Literal["queued", "running", "waiting", "completed", "failed", "cancelled", "interrupted"]
+PermissionMode = Literal["read_only", "workspace_write", "full_access"]
 
 
 class TaskBrief(BaseModel):
-    """The only input an operator must provide to start a delivery run."""
+    """The task goal and optional context provided to start a SubAgent run."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    title: str = Field(min_length=2, max_length=120, description="需求标题")
-    description: str = Field(min_length=10, max_length=6000, description="业务背景、目标与核心场景")
+    title: str = Field(min_length=2, max_length=120, description="任务标题")
+    description: str = Field(min_length=10, max_length=6000, description="任务目标、背景与核心要求")
     target_users: list[str] = Field(default_factory=list, max_length=12)
     constraints: list[str] = Field(default_factory=list, max_length=20)
     preset: str | None = Field(default=None, max_length=40)
@@ -37,49 +36,70 @@ class TaskBrief(BaseModel):
         return cleaned
 
 
-class Defect(BaseModel):
-    """A concrete problem that should be sent back to an owning stage."""
+class SubAgentReply(BaseModel):
+    """Structured result returned by a SubAgent to its parent agent."""
 
+    subagent_id: str
+    role: str
+    agent_type: str
+    status: SubAgentStatus
+    summary: str = ""
+    reply: str = ""
+    files_changed: list[str] = Field(default_factory=list)
+    artifacts: list[str] = Field(default_factory=list)
+    turns: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    error: str | None = None
+
+
+class DefineSubAgentArgs(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    target: str = Field(description="负责修复的阶段 id")
-    description: str = Field(min_length=1, max_length=2000)
-    evidence: str = Field(default="", max_length=3000)
+    name: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,31}$")
+    description: str = Field(min_length=5, max_length=500)
+    system_prompt: str = Field(min_length=10, max_length=8000)
+    tools: list[str] | None = None
+    write_scope: list[str] | None = None
+    max_turns: int | None = Field(default=None, ge=2, le=40)
+    allow_nested_subagents: bool = False
 
 
-class AgentResult(BaseModel):
-    """Structured hand-off written by the agent through ``finish_stage``."""
+class SpawnSubAgentArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
 
-    status: AgentStatus = "completed"
+    agent_type: str = Field(min_length=1, max_length=64)
+    role: str = Field(min_length=2, max_length=80)
+    task: str = Field(min_length=5, max_length=12000)
+    context_files: list[str] = Field(default_factory=list, max_length=20)
+    write_scope: list[str] | None = None
+    background: bool = False
+    use_worktree: bool = False
+    max_turns: int | None = Field(default=None, ge=2, le=40)
+    model: str | None = None
+
+
+class SendSubAgentMessageArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    subagent_id: str = Field(min_length=1, max_length=64)
+    message: str = Field(min_length=1, max_length=8000)
+    background: bool = False
+
+
+class FinishTaskArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     summary: str = Field(default="", max_length=2000)
-    handoff: str = Field(default="", max_length=3000)
-    defects: list[Defect] = Field(default_factory=list)
+    final_response: str = Field(default="", max_length=30000)
+    deliverables: list[str] = Field(default_factory=list)
 
 
-class GateCheck(BaseModel):
-    name: str
-    label: str
-    passed: bool
-    detail: str = ""
+class ReplyToParentArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
 
-
-class GateResult(BaseModel):
-    passed: bool
-    checks: list[GateCheck] = Field(default_factory=list)
-    defects: list[Defect] = Field(default_factory=list)
-
-
-class ToolOutcome(BaseModel):
-    """Result returned to the model after one tool call."""
-
-    content: Any
-    finish: AgentResult | None = None
-
-
-class FinishStageArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: Literal["completed", "blocked"] = "completed"
+    status: Literal["completed", "blocked", "failed"] = "completed"
     summary: str = Field(default="", max_length=2000)
-    handoff: str = Field(default="", max_length=3000)
-    defects: list[Defect] = Field(default_factory=list)
+    reply: str = Field(default="", max_length=20000)
+    files_changed: list[str] = Field(default_factory=list)
+    artifacts: list[str] = Field(default_factory=list)

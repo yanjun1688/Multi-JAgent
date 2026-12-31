@@ -216,6 +216,11 @@ MULTIJ_REQUEST_TIMEOUT=600
 | `MULTIJ_MAX_REWORK_CYCLES` | `2` | 每次运行的返工预算（0 = 不返工） |
 | `MULTIJ_REQUEST_TIMEOUT` | `180` | Provider 单次 HTTP 超时秒数 |
 | `MULTIJ_ACCESS_TOKEN` | 空 | 可选共享访问令牌；开启后 API 需登录 Cookie/Bearer，控制台显示登录门 |
+| `MULTIJ_ALLOW_SELF_REGISTER` | `true` | 是否开放 `/api/users/register` 自助注册；`false` 时仅管理员可建号 |
+| `MULTIJ_SESSION_TTL_HOURS` | `12` | 账号会话 Cookie（`multij_access`）有效期，单位小时（最小 1） |
+| `MULTIJ_LOCKOUT_THRESHOLD` | `5` | 连续登录失败达该次数即锁定账号（最小 2） |
+| `MULTIJ_LOCKOUT_MINUTES` | `10` | 账号锁定时长，单位分钟（最小 1） |
+| `MULTIJ_COOKIE_SECURE` | `false` | Cookie `Secure` 开关；**仅 HTTPS 部署时设 `true`**，本地 http 保持 `false` |
 | `MULTIJ_HOST` / `MULTIJ_PORT` | `127.0.0.1` / `8787` | 控制台监听 |
 | `MULTIJ_DEPLOY_HOST` / `MULTIJ_DEPLOY_PORT` | `127.0.0.1` / `8765` | 托管应用首选监听地址/端口；占用时自动避让/选空闲端口 |
 | `MULTIJ_HOME` | 当前目录 | 数据/运行根目录 |
@@ -354,6 +359,72 @@ print(service.get_artifact(run["artifacts"][0]["id"])["content"][:200])
 ```
 
 zip 包含 `README.txt`、脱敏 `run-summary.json`（去掉 `workspace_path`；artifact 带 `archive_path`）、`artifacts/<stage>/v<n>/...` 全部版本、`workspace/...`。排除 `.env`/`.env.*`（保留 `.env.example`）、`data/`、`*.db`、`*.log`、`*.pyc`、`__pycache__`、`.pytest_cache`、`.ruff_cache`、`.venv`、`node_modules`、`.git`、符号链接；上限 200MB。**导出的 workspace 可能含模型生成的演示口令/种子数据；不要将密钥写入 brief 或工作区。**
+
+---
+
+## 用户与权限模块（User & RBAC）
+
+多用户接入：三角色、三种鉴权方式、会话吊销与审计。实现位于 `src/multijagent/users/`（路由 `routes.py`、数据契约与权限矩阵 `models.py`、口令 `passwords.py`、会话与凭据解析 `session.py`、业务与审计 `service.py`），控制台视图为 `web/static/js/users.js`。
+
+### 角色与能力边界
+
+| 角色 | 权限集合 | 能力边界 |
+| --- | --- | --- |
+| `admin` | 全部：`user.self.read` `user.self.update` `user.self.password` `user.self.apikey` `user.self.session` + `user.manage.read` `user.manage.write` + `run.create` `run.cancel` `analytics.read` | 自我管理 + 用户/权限管理（`/api/admin/users*`） |
+| `member` | `user.self.*` + `run.create` `run.cancel` `analytics.read` | 自我管理 + 发起/取消运行、读取分析；**不能**访问 `/api/admin/users*`（403） |
+| `viewer` | `user.self.*` + `analytics.read` | 自我管理 + 只读分析；不能创建运行 |
+
+用户状态仅 `active` / `disabled`（`models.USER_STATUSES`）；`disabled` 账号无法登录，其 API Key 同时失效。
+
+### 三种鉴权方式
+
+1. **共享访问令牌**（既有方式，向后兼容）：`MULTIJ_ACCESS_TOKEN` + `Authorization: Bearer <token>`（或既有登录门下发的 Cookie）。
+2. **账号会话 Cookie** `multij_access`：`POST /api/users/login` 下发 HttpOnly Cookie，有效期 `MULTIJ_SESSION_TTL_HOURS`（默认 12 小时），可由用户或管理员吊销。
+3. **API Key**：新前缀 `mja_`（兼容旧 `mj_` 前缀），通过 `X-API-Key` 头或 `Authorization: Bearer` 携带。
+
+凭据解析顺序：共享令牌 Bearer → `X-API-Key`（`mja_`/`mj_`）→ `multij_access` 会话 Cookie。
+
+### 开放模式（零改造兼容）
+
+`MULTIJ_ACCESS_TOKEN` 为空时进入开放模式：中间件全放行，`GET /api/users/me` 返回 `user: null`，控制台不显示登录门/用户身份。因此旧的单机部署与离线 Demo 不受影响；一旦配置共享令牌或启用账号体系，除 `/api/users/register`、`/api/users/login` 外的 `/api/*` 都需要凭据。自助注册由 `MULTIJ_ALLOW_SELF_REGISTER` 控制（默认 `true`）。
+
+### 安全策略
+
+- **口令哈希**：PBKDF2-HMAC 加盐哈希（`passwords.py`），明文口令不落库、不进日志。
+- **登录失败锁定**：连续失败达 `MULTIJ_LOCKOUT_THRESHOLD`（默认 5）次则锁定 `MULTIJ_LOCKOUT_MINUTES`（默认 10）分钟；管理员可用 `POST /api/admin/users/{user_id}/unlock` 提前解锁。
+- **会话吊销**：退出登录、管理员重置口令（可选 `force_logout`）、禁用/删除账号均会吊销相关会话；`GET /api/users/me/sessions` 可查看并在前端吊销单个会话。
+- **明文 API Key 仅返回一次**：库中只保存哈希与 `api_key_prefix`；新建用户与轮换 Key 的响应是唯一一次看到明文的机会。
+- **Cookie 安全开关**：`MULTIJ_COOKIE_SECURE=true` 时 Cookie 仅经 HTTPS 传输，生产 HTTPS 部署必须开启；本地 http 保持 `false`。
+- **审计**：登录/改密/建号/改状态/解锁/轮换 Key 等写入 `user_audit_logs`，管理员通过 `GET /api/admin/users/audit` 检索。
+
+### 控制台入口
+
+侧栏「用户权限」（`data-nav="users"`）：用户列表（分页、搜索、按角色/状态筛选）、新建/编辑/禁用/删除用户、重置口令、解锁、轮换 API Key、审计日志，以及个人的会话列表、修改口令与我自己的 API Key。
+
+### 用户模块 API（共 18 条：自助 8 条 + 管理 10 条）
+
+| 方法 | 路径 | 权限要求 | 用途 |
+| --- | --- | --- | --- |
+| POST | `/api/users/register` | 匿名（需 `MULTIJ_ALLOW_SELF_REGISTER=true`） | 自助注册账号 |
+| POST | `/api/users/login` | 匿名 | 账号口令登录，下发 `multij_access` Cookie |
+| POST | `/api/users/logout` | 已认证 | 退出并吊销当前会话 |
+| GET | `/api/users/me` | 已认证 | 当前用户与权限；开放模式返回 `user: null` |
+| POST | `/api/users/me/password` | `user.self.password` | 修改自己的口令 |
+| POST | `/api/users/me/api-key/rotate` | `user.self.apikey` | 轮换自己的 API Key（新明文仅返回一次） |
+| GET | `/api/users/me/sessions` | `user.self.session` | 列出自己的会话 |
+| DELETE | `/api/users/me/sessions/{session_id}` | `user.self.session` | 吊销自己的指定会话 |
+| GET | `/api/admin/users` | `user.manage.read` | 用户列表：不带 `paged` 返回数组；`paged=1` 返回分页对象（`page`≥1、`page_size` 1–200、`q`、`role`、`status`、`sort` 默认 `created_at`、`order` 默认 `desc`） |
+| POST | `/api/admin/users` | `user.manage.write` | 新建用户，201；响应返回一次性明文 `mj_` 前缀 API Key |
+| GET | `/api/admin/users/audit` | `user.manage.read` | 审计日志（`action`、`actor_id`、`result`、`limit` 1–500、`offset`≥0） |
+| GET | `/api/admin/users/{user_id}` | `user.manage.read` | 用户详情 |
+| PATCH | `/api/admin/users/{user_id}` | `user.manage.write` | 修改用户资料/角色 |
+| DELETE | `/api/admin/users/{user_id}` | `user.manage.write` | 删除用户 |
+| POST | `/api/admin/users/{user_id}/password` | `user.manage.write` | 重置用户口令（`new_password`，可选 `force_logout`） |
+| POST | `/api/admin/users/{user_id}/status` | `user.manage.write` | 启用/禁用用户（`status`：`active` / `disabled`） |
+| POST | `/api/admin/users/{user_id}/unlock` | `user.manage.write` | 解除登录锁定 |
+| POST | `/api/admin/users/{user_id}/api-key/rotate` | `user.manage.write` | 轮换指定用户的 API Key |
+
+> 缺权限返回 403；管理路由要求 `user.manage.read`（查询）或 `user.manage.write`（变更）。完整字段可在控制台「系统配置」的接口文档或 `/api/docs` 查看。
 
 ---
 

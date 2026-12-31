@@ -13,16 +13,15 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from multijagent.agents.base import _assistant_message, compact_history, prune_successful_write_rounds
 from multijagent.export import build_run_export
-from multijagent.gates import evaluate_gate
-from multijagent.orchestrator import Orchestrator
+from multijagent.models import TaskBrief
 from multijagent.providers.base import LLMProvider, LLMResponse, ToolCall
 from multijagent.providers.openai_compat import OpenAICompatibleProvider
 from multijagent.service import ConflictError, RunService
 from multijagent.storage import Workspace
+from multijagent.subagents.compaction import _assistant_message, compact_history, prune_successful_write_rounds
+from multijagent.subagents.tools import _content_arg
 from multijagent.tools.deployment import DeploymentManager
-from multijagent.tools.toolbox import _content_arg
 from multijagent.web.app import create_app
 
 
@@ -132,34 +131,6 @@ def test_successful_write_rounds_are_pruned_and_old_turns_compact() -> None:
     assert new_size <= 8000
 
 
-def test_backend_gate_accepts_router_prefix_style(make_settings) -> None:
-    settings = make_settings()
-    service = RunService(settings)
-    run = service.create_run(service.demo_brief())
-    workspace = Workspace(run["workspace_path"])
-    workspace.write_text("backend", "app/__init__.py", '"""package"""\n')
-    main_source = (
-        "import os\n"
-        "from fastapi import APIRouter, FastAPI\n\n"
-        "def create_app(db_path=None, *, seed=True):\n"
-        "    app = FastAPI()\n"
-        "    router = APIRouter(prefix=\"/api\")\n"
-        "    @router.get(\"/health\")\n"
-        "    def health():\n"
-        "        return {\"status\": \"ok\"}\n"
-        "    app.include_router(router)\n"
-        "    _ = os.getenv(\"DESKFLOW_DB\")\n"
-        "    return app\n\n"
-        "app = create_app()\n"
-        "# " + ("router-style contract padding " * 16) + "\n"
-    )
-    assert len(main_source) >= 400
-    workspace.write_text("backend", "app/main.py", main_source)
-    workspace.write_text("backend", "requirements.txt", "fastapi>=0.115\nuvicorn>=0.30\n")
-    result = evaluate_gate("backend", run_id=run["id"], artifacts=service.artifacts, workspace=workspace)
-    assert result.passed, [(check.name, check.detail) for check in result.checks if not check.passed]
-
-
 def test_legacy_business_smoke_probes_are_optional_for_authenticated_apps() -> None:
     class FakeResponse:
         def __init__(self, status: int, *, json_data: object = None, html: bool = False) -> None:
@@ -196,51 +167,19 @@ def test_legacy_business_smoke_probes_are_optional_for_authenticated_apps() -> N
     assert len(required) >= 2 and all(check["passed"] for check in required)
 
 
-def test_devops_gate_accepts_healthy_deployment_with_failed_optional_probes(make_settings) -> None:
-    settings = make_settings()
-    service = RunService(settings)
-    run = service.create_run(service.demo_brief())
-    workspace = Workspace(run["workspace_path"])
-    for path, text in {
-        "Dockerfile": "FROM python:3.12-slim\nRUN pip install uvicorn\nHEALTHCHECK CMD true\n",
-        "docker-compose.yml": "services:\n  app:\n    build: .\n    environment:\n      DESKFLOW_DB: /data/x.db\nvolumes:\n  app-data:\n",
-        ".dockerignore": ".git\n.venv\n",
-        ".github/workflows/ci.yml": "run: pytest\nrun: docker build -t app .\n",
-        "deploy/runbook.md": "# Runbook\n\n" + "发布、监控与回滚步骤。" * 80,
-    }.items():
-        workspace.write_text("devops", path, text)
-    checks = [
-        {"name": "health", "passed": True},
-        {"name": "homepage", "passed": True},
-        {"name": "openapi", "passed": True},
-        {"name": "tickets_api", "passed": False, "optional": True, "detail": "HTTP 401"},
-        {"name": "stats_api", "passed": False, "optional": True, "detail": "HTTP 401"},
-    ]
-    service.artifacts.write_text(
-        run_id=run["id"],
-        stage_id="devops",
-        version=1,
-        name="deployment.json",
-        content=json.dumps({"status": "healthy", "url": "http://127.0.0.1:9999", "checks": checks}),
-    )
-    result = evaluate_gate("devops", run_id=run["id"], artifacts=service.artifacts, workspace=workspace)
-    assert result.passed, [(check.name, check.detail) for check in result.checks if not check.passed]
-
-
 def test_compaction_placeholder_can_never_be_persisted_as_real_content(make_settings) -> None:
     settings = make_settings()
     service = RunService(settings)
-    run = service.create_run(service.demo_brief())
+    run = service.create_run(TaskBrief(title="Placeholder Test", description="Verify omitted placeholder protection."))
     workspace = Workspace(run["workspace_path"])
     placeholder = "<45880 字符已写入磁盘，此处从历史中省略；如确需再次查看，请使用读取工具>"
     with pytest.raises(ValueError, match="占位符"):
-        workspace.write_text("backend", "app/main.py", placeholder)
+        workspace.write_text_scoped("app/main.py", placeholder, ("*",))
     with pytest.raises(ValueError, match="占位符"):
         service.artifacts.write_text(
-            run_id=run["id"], stage_id="requirements", version=1, name="requirements.md", content=placeholder
+            run_id=run["id"], stage_id="sa-01-arch", version=1, name="requirements.md", content=placeholder
         )
-    # A real, complete file with unrelated content is still accepted.
-    workspace.write_text("backend", "app/main.py", "print('real content')\n")
+    workspace.write_text_scoped("app/main.py", "print('real content')\n", ("*",))
     assert workspace.read_text("app/main.py")["content"] == "print('real content')\n"
     with pytest.raises(ValueError, match="不能直接复用"):
         _content_arg({"path": "app/main.py", "content_chars": 10, "content_omitted": True})
@@ -249,7 +188,7 @@ def test_compaction_placeholder_can_never_be_persisted_as_real_content(make_sett
 def test_delivery_export_contains_evidence_and_excludes_secrets(make_settings) -> None:
     settings = make_settings()
     service = RunService(settings)
-    run = service.create_run(service.demo_brief())
+    run = service.create_run(TaskBrief(title="Export Test", description="Verify export bundle excludes secrets."))
     workspace = Workspace(run["workspace_path"])
     service.artifacts.write_text(
         run_id=run["id"],
@@ -258,8 +197,8 @@ def test_delivery_export_contains_evidence_and_excludes_secrets(make_settings) -
         name="requirements.md",
         content="# 需求\n\n这是一个用于导出测试的需求文档。\n",
     )
-    workspace.write_text("frontend", "app/static/index.html", '<div id="app">hello</div>')
-    workspace.write_text("backend", "app/main.py", "print('export me')\n")
+    workspace.write_text_scoped("app/static/index.html", '<div id="app">hello</div>', ("*",))
+    workspace.write_text_scoped("app/main.py", "print('export me')\n", ("*",))
     root = workspace.root
     (root / ".env").write_text("LLM_API_KEY=TOP_SECRET_VALUE\n", encoding="utf-8")
     (root / ".env.example").write_text("LLM_API_KEY=\n", encoding="utf-8")
@@ -306,7 +245,7 @@ def test_readiness_cancel_and_cancel_endpoint(make_settings) -> None:
     settings = make_settings()
     service = RunService(settings)
     app = create_app(settings, service=service)
-    run = service.create_run(service.demo_brief())
+    run = service.create_run(TaskBrief(title="Cancel Test", description="Testing readiness and cancel endpoint."))
     with TestClient(app) as client:
         ready = client.get("/api/ready")
         assert ready.status_code == 200
@@ -341,7 +280,7 @@ def test_sse_stream_replays_events_and_ends_for_terminal_run(make_settings) -> N
     settings = make_settings()
     service = RunService(settings)
     app = create_app(settings, service=service)
-    run = service.create_run(service.demo_brief())
+    run = service.create_run(TaskBrief(title="Cancel Test", description="Testing readiness and cancel endpoint."))
     service.db.add_event(run["id"], "stage_completed", "测试事件")
     service.db.finish_run(run["id"], "failed", "模拟失败，用于 SSE 测试")
     with TestClient(app) as client:
@@ -359,7 +298,7 @@ def test_sse_stream_replays_events_and_ends_for_terminal_run(make_settings) -> N
 def test_optional_access_token_protects_api_and_supports_login_cookie(make_settings) -> None:
     settings = make_settings(access_token="test-access-token")
     service = RunService(settings)
-    service.create_run(service.demo_brief())
+    service.create_run(TaskBrief(title="Auth Test", description="Testing optional access token protection."))
     app = create_app(settings, service=service)
     with TestClient(app) as client:
         assert client.get("/").status_code == 200
@@ -430,76 +369,6 @@ class _BudgetBurningProvider(LLMProvider):
         )
 
 
-def test_token_budget_is_a_hard_stop_without_rework(make_settings) -> None:
-    settings = make_settings(max_total_tokens=100, max_rework_cycles=2)
-    service = RunService(settings)
-    run = service.create_run(service.demo_brief())
-    orchestrator = Orchestrator(
-        settings,
-        service.db,
-        service.artifacts,
-        test_runner=service.test_runner,
-        deployment_manager=service.deployment_manager,
-        provider_factory=lambda: _BudgetBurningProvider(),
-    )
-    result = orchestrator.run(run["id"])
-    assert result["status"] == "failed"
-    assert "Token 预算" in (result.get("error") or "")
-    stages = {stage["stage_id"]: stage for stage in result["stages"]}
-    assert stages["requirements"]["status"] == "failed"
-    assert stages["requirements"]["attempt"] == 1
-    assert stages["requirements"]["checks"][-1]["name"] == "token_budget"
-    assert stages["product"]["status"] == "pending"
-    assert not any(event["type"] == "rework_requested" for event in result["events"])
-    assert result["input_tokens"] == 300
-    assert result["output_tokens"] == 200
-    assert any(event["type"] == "run_failed" and event["data"].get("reason") == "token_budget" for event in result["events"])
-
-
-def test_orchestrator_cancels_cooperatively_between_model_calls(make_settings) -> None:
-    settings = make_settings()
-    service = RunService(settings)
-    run = service.create_run(service.demo_brief())
-    provider = _BlockingProvider()
-    orchestrator = Orchestrator(
-        settings,
-        service.db,
-        service.artifacts,
-        test_runner=service.test_runner,
-        deployment_manager=service.deployment_manager,
-        provider_factory=lambda: provider,
-    )
-    result_box: list[dict] = []
-
-    def worker() -> None:
-        result_box.append(orchestrator.run(run["id"]))
-
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-    assert provider.started.wait(5.0), "provider was never called"
-    assert service.db.request_cancel(run["id"]) is True
-    assert service.db.is_cancel_requested(run["id"]) is True
-    provider.release.set()
-    thread.join(8.0)
-    assert not thread.is_alive(), "orchestrator did not stop after cancellation"
-
-    result = result_box[0]
-    assert result["status"] == "cancelled"
-    stages = {stage["stage_id"]: stage for stage in result["stages"]}
-    assert stages["requirements"]["status"] == "cancelled"
-    assert stages["requirements"]["summary"] == "用户已取消运行"
-    assert stages["product"]["status"] == "pending"
-    assert stages["product"]["attempt"] == 0
-    assert service.artifacts.read_latest(run["id"], "devops", "deployment.json") is None
-    event_types = [event["type"] for event in result["events"]]
-    assert "run_cancelled" in event_types
-    assert "run_completed" not in event_types
-
-    service.db.set_run_queued(run["id"])
-    assert service.db.is_cancel_requested(run["id"]) is False
-    assert service.db.get_run(run["id"])["status"] == "queued"
-
-
 def test_database_adds_cancel_column_to_legacy_v1_database(tmp_path) -> None:
     path = tmp_path / "legacy.db"
     with sqlite3.connect(path) as conn:
@@ -531,10 +400,10 @@ def test_database_adds_cancel_column_to_legacy_v1_database(tmp_path) -> None:
 def test_recovery_skips_runs_owned_by_a_live_process(make_settings, monkeypatch) -> None:
     settings = make_settings()
     service = RunService(settings)
-    live = service.create_run(service.demo_brief())
-    dead = service.create_run(service.demo_brief())
-    service.db.start_stage(live["id"], "requirements")
-    service.db.start_stage(dead["id"], "requirements")
+    live = service.create_run(TaskBrief(title="Live Worker", description="Testing live worker pid recovery."))
+    dead = service.create_run(TaskBrief(title="Dead Worker", description="Testing dead worker pid recovery."))
+    service.db.mark_run_running(live["id"])
+    service.db.mark_run_running(dead["id"])
     service.db.set_worker_pid(live["id"], os.getpid())
     service.db.set_worker_pid(dead["id"], 99999999)
     monkeypatch.setattr("multijagent.db._pid_alive", lambda pid: pid == os.getpid())
@@ -542,9 +411,7 @@ def test_recovery_skips_runs_owned_by_a_live_process(make_settings, monkeypatch)
     live_after = service.db.get_run(live["id"])
     dead_after = service.db.get_run(dead["id"])
     assert live_after["status"] == "running"
-    assert live_after["stages"][0]["status"] == "running"
     assert dead_after["status"] == "interrupted"
-    assert dead_after["stages"][0]["status"] == "interrupted"
 
 
 def test_openai_provider_token_budget_reasoning_and_retry_after() -> None:

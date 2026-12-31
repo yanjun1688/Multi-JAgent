@@ -1,11 +1,4 @@
-"""Optional real-browser smoke test for the dashboard and DeskFlow example.
-
-Requires the optional extra:   pip install -e ".[browser]"
-Uses an installed Chrome/Chromium channel (default: chrome).
-
-Example:
-    python scripts/browser_smoke.py --app-url http://127.0.0.1:8765
-"""
+"""Real-browser smoke test for the Tix Enterprise Monochrome NEXUS workspace UI."""
 
 from __future__ import annotations
 
@@ -17,16 +10,14 @@ from pathlib import Path
 def main() -> int:
     parser = argparse.ArgumentParser(description="Real-browser smoke test for Multi-JAgent")
     parser.add_argument("--dashboard-url", default="http://127.0.0.1:8787")
-    parser.add_argument("--app-url", default="", help="Optional URL of a running DeskFlow reference app")
-    parser.add_argument("--channel", default="chrome", help="Playwright browser channel (chrome, msedge or empty)")
-    parser.add_argument("--shots-dir", default="", help="Optional directory for verification screenshots")
+    parser.add_argument("--channel", default="chrome")
+    parser.add_argument("--shots-dir", default="")
     parser.add_argument("--timeout", type=float, default=20.0)
     args = parser.parse_args()
 
     from playwright.sync_api import sync_playwright
 
     dashboard = args.dashboard_url.rstrip("/")
-    app_url = args.app_url.rstrip("/")
     shots = Path(args.shots_dir).expanduser().resolve() if args.shots_dir else None
     if shots:
         shots.mkdir(parents=True, exist_ok=True)
@@ -57,76 +48,123 @@ def main() -> int:
             page.on("pageerror", lambda error: problems.append(f"{label} pageerror: {error}"))
             return page
 
-        page = open_page(1440, 1000, "dashboard")
-        page.goto(dashboard + "/#/overview", wait_until="networkidle")
-        page.wait_for_selector(".hero")
-        check(page.locator(".metric-card").count() == 4, "dashboard overview shows four metric cards")
-        if shots:
-            page.screenshot(path=str(shots / "dashboard-overview.png"), full_page=True)
-        page.locator("[data-nav='runs']").click()
-        page.wait_for_selector(".runs-table, .empty-state")
-        check(True, "dashboard run ledger renders")
-        if page.locator(".run-row").count():
-            page.locator(".run-row").first.click()
-            page.wait_for_selector(".stage-detail")
-            check(page.locator(".stepper-panel .stage-node").count() == 7, "run detail shows seven stage nodes")
-            if shots:
-                page.screenshot(path=str(shots / "dashboard-run.png"), full_page=True)
-            if page.locator(".artifact-card").count():
-                page.locator(".artifact-card").first.click()
-                page.wait_for_selector(".artifact-content .markdown-body, .artifact-content .code-view, .artifact-content .html-preview")
-                check(page.locator(".artifact-drawer").count() == 1, "evidence artifact preview opens")
-                page.locator(".artifact-drawer [data-action='close-artifact']").first.click()
-                page.wait_for_selector(".artifact-drawer", state="detached")
-        page.locator("[data-nav='agents']").click()
-        page.wait_for_selector(".agent-grid")
-        check(page.locator(".agent-card").count() == 7, "crew manifest shows seven roles")
-        page.locator("[data-nav='system']").click()
-        page.wait_for_selector(".provider-panel")
-        check(page.locator(".provider-panel").count() == 1, "system page shows provider configuration")
-        if shots:
-            page.screenshot(path=str(shots / "dashboard-system.png"), full_page=True)
-        page.locator("[data-nav='overview']").click()
-        page.wait_for_selector(".hero")
-        page.locator("[data-action='new-run']").first.click()
-        page.wait_for_selector(".create-modal")
-        check(page.locator("#create-run-form").count() == 1, "new delivery modal opens")
-        page.keyboard.press("Escape")
-        page.wait_for_selector(".create-modal", state="detached")
+        page = open_page(1440, 900, "workspace")
+        page.goto(dashboard + "/?theme=light", wait_until="networkidle")
+        page.wait_for_selector(".tix-header")
+        check(page.locator(".tix-sider").count() == 1, "left sider renders")
+        check(page.locator(".header-team .team-chip").count() == 5, "top header shows 5 AI team chips")
 
-        mobile = open_page(390, 844, "dashboard-mobile")
-        mobile.goto(dashboard + "/#/overview", wait_until="networkidle")
-        mobile.wait_for_selector(".hero")
-        overflow = mobile.evaluate("document.documentElement.scrollWidth - window.innerWidth")
-        check(overflow <= 1, f"dashboard has no page-level horizontal overflow at 390px (got {overflow}px)")
+        # Open Zero-Friction New Chat Home
+        page.locator("[data-action='new-chat-home']").click()
+        page.wait_for_selector("#home-form")
+        check(page.locator(".template-card").count() == 6, "new chat home renders 6 role scenario cards")
+        if shots:
+            page.screenshot(path=str(shots / "tix-home-light-1440.png"), full_page=False)
 
-        if app_url:
-            app = open_page(1440, 1000, "deskflow")
-            app.goto(app_url + "/", wait_until="networkidle")
-            app.wait_for_selector(".stat-value")
-            check(app.locator(".stat-card").count() == 4, "DeskFlow overview shows four stat cards")
-            if shots:
-                app.screenshot(path=str(shots / "deskflow-overview.png"), full_page=True)
-            app.locator("[data-nav='tickets']").click()
-            app.wait_for_selector(".ticket-table, .empty-state")
-            check(True, "DeskFlow ticket list renders")
-            if app.locator(".ticket-title-button").count():
-                app.locator(".ticket-title-button").first.click()
-                app.wait_for_selector(".drawer #drawer-title")
-                check(app.locator(".drawer [role='dialog'], .drawer").count() == 1, "ticket detail drawer opens")
-                app.keyboard.press("Escape")
-                app.wait_for_selector(".drawer", state="detached")
-            mobile_app = open_page(375, 812, "deskflow-mobile")
-            mobile_app.goto(app_url + "/#/overview", wait_until="networkidle")
-            mobile_app.wait_for_selector(".stat-value")
-            app_overflow = mobile_app.evaluate("document.documentElement.scrollWidth - window.innerWidth")
-            check(app_overflow <= 1, f"DeskFlow has no page-level horizontal overflow at 375px (got {app_overflow}px)")
+        # Return to active run & open Execute Trajectory inspector
+        page.locator("[data-action='select-run']").first.click()
+        page.wait_for_selector(".chat-thread")
+        if page.locator(".tix-inspector").count() == 0:
+            page.locator("[data-action='toggle-inspector']").click()
+        page.wait_for_selector(".tix-inspector")
+        check(page.locator(".tix-inspector").count() == 1, "right inspector opens on toggle")
+        check(page.locator(".inspector-tab").count() == 4, "inspector has 4 segmented tabs")
+        check(page.locator(".traj-summary").count() == 1, "trajectory summary strip renders")
+        # Open Context X-Ray drawer if available on this run
+        if page.locator("[data-action='open-xray']").count():
+            page.locator("[data-action='open-xray']").click()
+            page.wait_for_selector(".xray-banner")
+            check(page.locator(".xray-banner").count() == 1 and page.locator(".xray-diff-grid").count() == 1, "context X-Ray drawer renders attribution & diff grid")
+            page.locator("button[data-action='close-xray']").click()
+            page.wait_for_selector(".xray-drawer", state="detached")
+        page.locator(".mode-seg-btn[data-mode='split']").click()
+        page.wait_for_timeout(150)
+        check(page.locator(".mode-seg-btn[data-mode='split'].active").count() == 1, "chart switches to split mode")
+        page.locator(".mode-seg-btn[data-mode='fused']").click()
+        page.wait_for_timeout(150)
+        overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        check(overflow <= 0, f"desktop 1440px has no horizontal overflow (overflow={overflow})")
+        if shots:
+            page.screenshot(path=str(shots / "tix-light-1440.png"), full_page=False)
+
+        # Toggle to Dark Mode via header button
+        page.locator(".tix-header [data-action='toggle-theme']").click()
+        page.wait_for_timeout(300)
+        theme_after = page.evaluate("() => document.documentElement.dataset.theme")
+        check(theme_after == "dark", f"theme toggle switches to dark (got {theme_after})")
+        if shots:
+            page.screenshot(path=str(shots / "tix-dark-1440.png"), full_page=False)
+
+        # Switch back to Light Mode
+        page.wait_for_timeout(280)
+        page.locator(".tix-header [data-action='toggle-theme']").click()
+        page.wait_for_timeout(250)
+        check(page.evaluate("() => document.documentElement.dataset.theme") == "light", "theme toggle switches back to light")
+
+        # Test inspector tabs: tools -> members -> files
+        page.locator(".inspector-tab[data-tab='tools']").click()
+        page.wait_for_selector(".inspector-body")
+        check(True, "inspector tools tab renders")
+
+        page.locator(".inspector-tab[data-tab='members']").click()
+        page.wait_for_selector(".subagent-card")
+        min_card_h = page.evaluate("() => Math.min(...Array.from(document.querySelectorAll('.subagent-card')).map(el => el.getBoundingClientRect().height))")
+        check(min_card_h >= 80, f"subagent cards are not vertically squashed (minHeight={min_card_h:.1f}px)")
+
+        # Collapsed sidebar has no overlapping brand/toggle icons
+        page.locator("[data-action='toggle-sider']").click()
+        page.wait_for_timeout(200)
+        brand_hidden = page.evaluate("() => getComputedStyle(document.querySelector('.tix-sider .brand-btn')).display === 'none'")
+        check(brand_hidden, "collapsed sidebar hides brand button cleanly")
+        page.locator("[data-action='toggle-sider']").click()
+        page.wait_for_timeout(200)
+
+        # Search modal shows OS-appropriate shortcut (Ctrl+K on Windows)
+        page.locator(".tix-header [data-action='open-search']").click()
+        page.wait_for_selector("#search-title")
+        search_title = page.locator("#search-title").inner_text()
+        check("⌘K" not in search_title, f"search modal avoids macOS ⌘K on Windows ({search_title})")
+        page.locator("button[data-action='close-search']").click()
+        page.wait_for_selector("#search-title", state="detached")
+
+        page.locator(".inspector-tab[data-tab='files']").click()
+        page.wait_for_selector(".code-viewer")
+        check(True, "inspector files tab renders file list & code viewer")
+
+        # Test DeepSeek-style permission popover inside composer
+        page.locator(".perm-trigger").click()
+        page.wait_for_selector(".perm-menu")
+        check(page.locator(".perm-option").count() == 3, "permission menu shows 3 options")
+        page.locator(".perm-option[data-mode='read_only']").click()
+        page.wait_for_timeout(350)
+        check("仅可查看" in page.locator(".perm-trigger").inner_text(), "permission switches to read_only")
+        page.locator(".perm-trigger").click()
+        page.wait_for_selector(".perm-menu")
+        page.locator(".perm-option[data-mode='workspace_write']").click()
+        page.wait_for_timeout(350)
+        check("工作区内修改" in page.locator(".perm-trigger").inner_text(), "permission switches back to workspace_write")
+
+        # Test New Task modal
+        page.locator(".tix-header [data-action='open-directive']").click()
+        page.wait_for_selector("#directive-form")
+        page.locator("button[data-action='close-directive']").first.click()
+        page.wait_for_selector("#directive-form", state="detached")
+        check(True, "directive modal opens and closes cleanly")
+
+        # Test mobile 390px
+        mobile = open_page(390, 844, "workspace-mobile")
+        mobile.goto(dashboard + "/?theme=light", wait_until="networkidle")
+        mobile.wait_for_selector(".tix-header")
+        m_overflow = mobile.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        check(m_overflow <= 0, f"mobile 390px has no horizontal overflow (overflow={m_overflow})")
+        if shots:
+            mobile.screenshot(path=str(shots / "tix-mobile.png"), full_page=False)
 
         browser.close()
 
-    print(f"\n{checks} checks, {len(problems)} problem(s)")
-    for problem in problems:
-        print("PROBLEM:", problem)
+    print(f"\nBrowser smoke summary: {checks} checks, {len(problems)} problems")
+    for p in problems:
+        print(f" - {p}")
     return 1 if problems else 0
 
 

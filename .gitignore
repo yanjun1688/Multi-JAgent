@@ -24,6 +24,9 @@ exports/
 *.db-wal
 *.log
 
+# Local agent runtime state (MCP servers config, caches)
+.multijagent/
+
 # Editors / OS
 .vscode/
 .idea/

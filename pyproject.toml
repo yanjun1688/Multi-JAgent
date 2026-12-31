@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multi-jagent"
 version = "2.0.0"
-description = "Auditable multi-agent delivery orchestration for the software lifecycle."
+description = "Dynamic Main Agent + SubAgent orchestration for software engineering tasks."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -50,20 +50,6 @@ multijagent = [
   "web/static/*.html",
   "web/static/*.css",
   "web/static/*.js",
-  "demo_scenario/scenario.json",
-  "demo_scenario/artifacts/*.md",
-  "demo_scenario/artifacts/*.json",
-  "demo_scenario/artifacts/*.html",
-  "demo_scenario/files/*.md",
-  "demo_scenario/files/Dockerfile",
-  "demo_scenario/files/docker-compose.yml",
-  "demo_scenario/files/.dockerignore",
-  "demo_scenario/files/requirements.txt",
-  "demo_scenario/files/app/*.py",
-  "demo_scenario/files/app/static/*",
-  "demo_scenario/files/tests/*.py",
-  "demo_scenario/files/deploy/*",
-  "demo_scenario/files/.github/workflows/*.yml",
 ]
 
 [tool.pytest.ini_options]
@@ -76,12 +62,11 @@ markers = [
 
 [tool.coverage.run]
 source = ["multijagent"]
-omit = ["*/demo_scenario/*", "*/web/static/*"]
+omit = ["*/web/static/*"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py311"
-extend-exclude = ["src/multijagent/demo_scenario"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

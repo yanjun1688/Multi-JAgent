@@ -17,7 +17,6 @@ def make_settings(tmp_path) -> Callable[..., Settings]:
             "provider": "demo",
             "model": "scripted-deskflow-v1",
             "deploy_port": 0,
-            "max_rework_cycles": 2,
             "max_turns": 16,
         }
         values.update(overrides)
