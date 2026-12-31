@@ -188,3 +188,30 @@ def test_p1_3_git_ops_and_worktree_isolation(settings, tmp_path: Path) -> None:
     res = client.get(f"/api/runs/{run['id']}/git")
     assert res.status_code == 200
     assert res.json()["is_git_repo"] is True
+
+
+def test_git_status_and_diff_keeps_staged_changes_visible(tmp_path: Path) -> None:
+    """A worktree merge may be staged (git apply --3way); the diff must still show it.
+
+    CI is Linux where ``git apply --3way`` leaves the result in the index, while
+    some Windows git versions leave it in the working tree. Plain ``git diff``
+    only reads the latter, which made the repo look dirty with an empty diff.
+    """
+    repo = (tmp_path / "staged_repo").resolve()
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Tester"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    (repo / "main.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    (repo / "main.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "feature.py").write_text("FEAT = True\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+
+    ginfo = git_status_and_diff(repo)
+    assert ginfo["clean"] is False
+    assert "-x = 1" in ginfo["diff"] and "+x = 2" in ginfo["diff"]
+    assert "feature.py" in ginfo["diff"]
+    assert ginfo["stat"]

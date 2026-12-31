@@ -62,8 +62,16 @@ def git_status_and_diff(root: str | Path, *, max_diff_chars: int = 40_000) -> di
     for line in status_res.stdout.splitlines():
         if len(line) >= 4:
             changed.append({"status": line[:2].strip() or "?", "path": line[3:].strip()})
-    stat = _run_git(repo, ["diff", "--stat"]).stdout.strip()
-    diff_raw = _run_git(repo, ["diff"]).stdout
+    # Compare the working tree against HEAD so both staged and unstaged edits
+    # are visible. ``git apply --3way`` (used by WorktreeManager.merge_back)
+    # stages its result, and plain ``git diff`` alone would then report an
+    # empty diff even though ``git status`` says the repo is dirty.
+    if head:
+        stat = _run_git(repo, ["diff", "--stat", "HEAD"]).stdout.strip()
+        diff_raw = _run_git(repo, ["diff", "HEAD"]).stdout
+    else:
+        stat = _run_git(repo, ["diff", "--cached", "--stat"]).stdout.strip()
+        diff_raw = _run_git(repo, ["diff", "--cached"]).stdout
     truncated = len(diff_raw) > max_diff_chars
     result = {
         "is_git_repo": True,
