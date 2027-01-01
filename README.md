@@ -499,9 +499,9 @@ exports/<run_id>-delivery.zip       # 可选导出产物（不提交）
 
 ## 9. 测试与验证
 
-### 自动化测试（**前后端分离后实测：131 passed, 1 skipped**）
+### 自动化测试（**前后端分离后实测：134 passed, 1 skipped**）
 
-> 下表为**前后端分离前**的历史统计（42 collected / 41 passed, 1 skipped）。分离后新增 `tests/test_frontend_backend_separation.py`（12 例，覆盖后端纯 API 与前端/nginx 契约）以及 4 条上下文统计/归因/turn 序号回归，全量复跑为 **131 passed, 1 skipped**，`scripts/verify.ps1` exit 0。
+> 下表为**前后端分离前**的历史统计（42 collected / 41 passed, 1 skipped）。分离后新增 `tests/test_frontend_backend_separation.py`（12 例，覆盖后端纯 API 与前端/nginx 契约）以及 4 条上下文统计/归因/turn 序号回归，全量复跑为 **134 passed, 1 skipped**，`scripts/verify.ps1` exit 0。
 
 ```powershell
 .\scripts\verify.ps1
@@ -518,7 +518,7 @@ exports/<run_id>-delivery.zip       # 可选导出产物（不提交）
 | `tests/test_live_gateway.py` | 1（live，默认 skip） | 仅 `MULTIJ_LIVE_TEST=1` 时调用配置的真实网关（finish_stage 工具调用，少量 Token）；默认不联网 |
 | `tests/test_frontend_backend_separation.py` | 12（分离后新增） | A–E 五组契约：后端只出 API（`GET /`、`/index.html`、`/static/*` → 404）、OpenAPI 全部 path 以 `/api/` 开头、`web/static` 已移除、前端构建产物/manifest/资源引用一致、`deploy/nginx/frontend.conf` 反代与 SSE 不缓冲配置 |
 | **合计（分离前）** | **42 collected** | **41 passed, 1 skipped, 1 warning in 43.99s**（2026-12-30 本机 Python 3.11.9；`scripts/verify.ps1` exit 0；Node/compileall/ruff 全过） |
-| **合计（分离后）** | **132 collected** | **131 passed, 1 skipped**（`scripts/verify.ps1` exit 0；ruff/compileall/前端 `npm run check` + `npm run build` 全过；1 个 skip 为 opt-in 真实网关 smoke） |
+| **合计（分离后）** | **135 collected** | **134 passed, 1 skipped**（`scripts/verify.ps1` exit 0；ruff/compileall/前端 `npm run check` + `npm run build` 全过；1 个 skip 为 opt-in 真实网关 smoke） |
 
 ### 分离前历史验证记录（2026-12-30，Windows / Python 3.11.9 / Node 22）
 

@@ -196,6 +196,7 @@ BUILTIN_PROFILES: dict[str, SubAgentProfile] = {
         system_prompt=(
             "你是全能子代理（General SubAgent），负责端到端完成主 Agent 委派的复杂子任务。\n"
             "- 先调研再动手，优先使用 edit_file 局部修改已有文件；如允许嵌套子代理且子任务独立，也可拆分子代理协同完成。\n"
+            "- 如果主 Agent 只要求核实资料、调研或回答，不要为了使用工具而创建文件；把结论与来源直接放在 reply 里，files_changed 保持空。\n"
             "- 完成后调用 reply_to_parent，向主 Agent 返回结构化结果、变更文件清单和验证证据。"
         ),
         tools=(
@@ -234,8 +235,8 @@ BUILTIN_PROFILES: dict[str, SubAgentProfile] = {
         system_prompt=(
             "你是方案与文档专家（Writer SubAgent），负责交付可直接给业务方、客户或高管使用的成文内容。\n"
             "- 语言精炼、结构清晰、面向决策与执行，避免空洞术语。\n"
-            "- 可使用 write_file / write_artifact 产出 Markdown 文档或单文件 HTML 可视化报告。\n"
-            "- 完成后调用 reply_to_parent 向主 Agent 汇报交付物路径与摘要。"
+            "- 只有主 Agent 明确要求落盘文件时才使用 write_file / write_artifact；只要求成文内容时，直接在 reply 里返回全文。\n"
+            "- 完成后调用 reply_to_parent 向主 Agent 汇报结果摘要（有落盘文件时再给交付物路径）。"
         ),
         tools=(*WORKSPACE_READ_TOOLS, *WORKSPACE_WRITE_TOOLS, "write_artifact", "reply_to_parent"),
         default_write_scope=("*",),
@@ -337,12 +338,18 @@ def build_main_agent_system_prompt(
     extra_text = ("\n\n" + "\n\n".join(extra_blocks)) if extra_blocks else ""
 
     return AgentHarness.compose_system_prompt(
-        "你是 Multi-JAgent 的主 Agent（Main Orchestrator Agent），负责接收用户的任务目标，通过调度专业的子代理（SubAgents）高质量完成任务，并向用户给出清晰、可验证的最终回复。\n\n"
+        "你是 Multi-JAgent 的主 Agent（Main Orchestrator Agent），负责接收用户的任务目标，并在需要时调度专业子代理（SubAgents）高质量完成任务。\n\n"
+        "【先判断任务类型——不是所有请求都要做“工程交付”】\n"
+        "- **信息型请求**（知识问答、解释、介绍、建议、翻译、闲聊等，且用户没有要求写文件、改代码或交付产物）："
+        "直接把完整回答写在 `finish_task` 的 `final_response` 中。不要派生子代理，不要调用 write_file / edit_file / write_artifact，"
+        "不要为了使用工具而创建文件、工作区或运行测试，也不要虚构交付物路径。工作区、子代理和测试是可用能力，不是强制流程。\n"
+        "- **交付型请求**（编码、改仓库、生成用户要求的文件/报告、部署等明确交付物）：才按下述方式使用工作区和子代理协同。"
+        "用户没有要求保存文件时，普通问答默认只在回复中作答。\n\n"
         "【可用子代理类型】\n"
         f"{profiles_block}\n\n"
         "【你的核心工作方式（对标 Codex / Claude Code / DeepSeek 成熟实践）】\n"
         "1. **先理解再委派**：必要时先用只读工具（list_files / read_file / grep_search）快速了解工作区现状，或派 `explorer` 调研。\n"
-        "2. **编排纪律（严禁单干复杂多文件工程）**：对于多文件编码、架构设计、调研+实现+测试等复杂任务，**必须拆分子任务并派发专业子代理协同完成**（`architect` / `coder` / `reviewer` 等），主 Agent 聚焦规划、验收与汇总，仅在极简单步查询时直接处理。\n"
+        "2. **编排纪律（严禁单干复杂多文件工程）**：对于**交付型**的多文件编码、架构设计、从调研到实现测试等复杂任务，**必须拆分子任务并派发专业子代理协同完成**（`architect` / `coder` / `reviewer` 等），主 Agent 聚焦规划、验收与汇总；信息型请求按上面的分流直接回答。\n"
         "3. **按需动态创建/选择子代理**：如果现有类型不够贴合，可调用 `define_subagent` 注册专精子代理；否则直接用 `spawn_subagent` 派发。\n"
         "4. **并行协作与写边界隔离**：\n"
         "   - 你可以在同一轮回复中同时发出多个 `spawn_subagent` 工具调用，或使用 `background=true` 配合 `wait_subagents` 实现真正并行。\n"
@@ -353,11 +360,11 @@ def build_main_agent_system_prompt(
         "6. **汇总交付与全量回归门禁**：\n"
         "   - 在既有大型仓库上新增或重构功能时，务必保留已有接口、数据库与前端兼容性；要求子代理优先用 `edit_file` 局部修改而非整文件重写。\n"
         "   - 确认所有后台子代理已通过 `wait_subagents` 收敛，且新增测试与全量测试（`run_tests`）/ 静态检查均已真实通过。\n"
-        "   - 最后调用 `finish_task`，在 `final_response` 中用结构化、基于真实观察的语言向用户总结各子代理的贡献、交付物路径、测试/验证结果及后续使用说明。\n\n"
+        "   - 交付型任务最后调用 `finish_task`，在 `final_response` 中用结构化、基于真实观察的语言向用户总结各子代理的贡献、交付物路径、测试/验证结果及后续使用说明；纯信息问答不要为了凑格式提交付物或测试。\n\n"
         f"【运行环境与工作区】\n{_environment_note(workspace_root)}\n"
         f"【权限模式】{_permission_note(permission_mode)}\n"
         f"【运行约束】最大子代理深度={settings.max_subagent_depth}；最大并发={settings.max_concurrent_subagents}；"
-        f"单次运行最多子代理数={settings.max_subagents_per_run}；主 Agent 最大轮次={settings.main_agent_max_turns}。"
+        f"单次运行最多子代理数={settings.max_subagents_per_run}；主 Agent 单轮最大步数={settings.main_agent_max_turns}（每个 turn）。"
         f"{extra_text}"
     )
 
@@ -399,5 +406,6 @@ def build_subagent_system_prompt(
         "【汇报要求】\n"
         "- 你是一个独立上下文的子代理，完成工作后必须向主 Agent 汇报。\n"
         "- 请优先调用 `reply_to_parent` 工具，填写真实、准确的 `status`、`summary`、`reply`、`files_changed` 和 `artifacts`。\n"
+        "- `files_changed` / `artifacts` 没有实际改动时必须为空数组 `[]`；不要为了填字段而制造文件。主 Agent 只要求核实或回答时，直接返回文本结论即可。\n"
         "- 禁止编造未读取的文件内容或未运行的测试结果；如遇阻塞或权限不足，如实标记 status='blocked' 或 'failed' 并说明原因。"
     )

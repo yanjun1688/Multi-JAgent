@@ -1054,7 +1054,25 @@ class RunService:
 
     def get_run_git_info(self, run_id: str) -> dict[str, Any]:
         run = self._require_run(run_id)
-        return git_status_and_diff(run["workspace_path"])
+        workspace = Path(run["workspace_path"]).resolve()
+        runs_root = self.settings.runs_dir.resolve()
+        # Auto-created run workspaces live under the control-plane repo's gitignored
+        # runs/ directory.  Without this boundary check git_status_and_diff() walks
+        # up to Multi-JAgent's own .git and reports "main" for a plain writing task
+        # that never touched Git (the files themselves are ignored).  Keep real
+        # repositories passed explicitly as workspace_path working as before.
+        if workspace.is_relative_to(runs_root) and not (workspace / ".git").exists():
+            return {
+                "is_git_repo": False,
+                "branch": "",
+                "head": "",
+                "clean": True,
+                "changed_files": [],
+                "stat": "",
+                "diff": "",
+                "diff_truncated": False,
+            }
+        return git_status_and_diff(workspace)
 
     def get_run_rules(self, run_id: str) -> dict[str, Any]:
         run = self._require_run(run_id)

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — plain-Q&A routing and isolated-workspace git status
+
+- Main prompt now starts with an explicit task-type split: informational requests (knowledge Q&A, explanations, introductions, advice, translation, chat) answer directly in `finish_task.final_response` with no subagents and no write/test/artifact calls unless the user asked for a file; only delivery requests use the workspace/subagent workflow. The main user prompt and writer/general subagent prompts now also allow empty `files_changed` / `artifacts` and text-only replies. This addresses a real "introduce a novel" run that self-expanded into a writer+researcher workflow and wrote two markdown files without being asked.
+- `/api/runs/{run_id}/git` no longer inherits the control repository's `.git` for automatically-created `runs/<id>/workspace` folders (they are gitignored isolated workspaces). The UI had shown `branch main`, `clean: true` for a plain writing run that made zero Git tool calls. Explicit repository workspaces still return Git status/diff as before.
+
 ## Unreleased — Frontend/backend separation (breaking)
 
 **Breaking:** the dashboard frontend is no longer served by the FastAPI process; it moved to a standalone `frontend/` Vite project and the backend is now API-only.

@@ -1963,6 +1963,8 @@ class SubAgentOrchestrator:
             if resume_note.strip():
                 lines.append(f"【操作者恢复补充说明】\n{resume_note.strip()}")
         lines.append(
-            "【开始执行】请根据任务复杂度，合理规划并派发子代理（可并行或串行）完成工作，汇总所有子代理回复后调用 `finish_task`。"
+            "【开始执行】先判断任务类型：如果只是知识问答、解释、介绍或建议，直接作答后调用 `finish_task`，"
+            "不要派生子代理，也不要为了使用工具而创建文件。只有确实需要交付文件、修改仓库、运行测试/部署或明确要求保存内容时，"
+            "才按需派发子代理并把成果写入工作区。"
         )
         return "\n\n".join(lines)
