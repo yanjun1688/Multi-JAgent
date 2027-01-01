@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — UI audit follow-up (2027-01-01)
+
+- Fixed the `SubAgent 角色模板` → `查看协同成员` shortcut: `open-inspector-tab` now switches back to the chat workspace (and clears the member filter) before opening the inspector; previously the inspector state changed while the inspector was not rendered on the template page.
+- Expanded `scripts/browser_smoke.py` from 21 to 35 Playwright/Chrome checks: shortcut returns to chat + opens the `协同成员` tab, role-template instance counts, chart neutral start-position line, every sidebar view (role templates, usage analytics, engineering regression, memory, project rules, MCP, settings, users, chat) renders without horizontal overflow, plus the existing X-Ray/chart/theme/files/permission/directive/mobile checks.
+- Rewrote the top-level README for the separated architecture, current CLI/API, context/turn/step semantics, prompt layering, engineering-regression scope and validation commands; added the current screenshot at `docs/screenshots/dashboard-current.png`.
+
 ## Unreleased — plain-Q&A routing and isolated-workspace git status
 
 - Main prompt now starts with an explicit task-type split: informational requests (knowledge Q&A, explanations, introductions, advice, translation, chat) answer directly in `finish_task.final_response` with no subagents and no write/test/artifact calls unless the user asked for a file; only delivery requests use the workspace/subagent workflow. The main user prompt and writer/general subagent prompts now also allow empty `files_changed` / `artifacts` and text-only replies. This addresses a real "introduce a novel" run that self-expanded into a writer+researcher workflow and wrote two markdown files without being asked.
