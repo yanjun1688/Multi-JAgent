@@ -11,7 +11,7 @@ Multi-JAgent 是一个本地运行的 **Agent Harness 与控制台**：主 Agent
 
 ## 主要能力
 
-- **动态主 Agent + SubAgent**：内置 `explorer` / `architect` / `coder` / `reviewer` / `devops` / `general` / `analyst` / `writer` 角色模板，也可动态注册角色；支持前后台派发、`send_subagent_message` 返工、嵌套深度/并发/数量预算。
+- **动态主 Agent + SubAgent**：内置 `explorer` / `architect` / `coder` / `reviewer` / `devops` / `general` / `analyst` / `writer` 角色模板，也可动态注册角色；支持前后台派发、`send_subagent_message` 返工、并发/数量预算。默认是**两层团队**（主 Agent → 直接 SubAgent，`max_subagent_depth=1`）；只有显式调高深度且父角色允许嵌套时才启用第三层。
 - **工具与边界**：文件读写/搜索、网页抓取与搜索、脚本命令、测试、应用部署、产物版本、Git 状态/Diff 与可选 worktree；按权限模式（`read_only` / `workspace_write` / `full_access`）和 `write_scope` 限制写操作。
 - **上下文管理（DSH 风格）**：token 使用量锚点 + 启发式压力估算、超大工具结果 head/tail 修剪、同模型摘要 checkpoint（`<compacted-summary>`）、上下文溢出重试、原始内容归档；见 [docs/context-management.md](docs/context-management.md)。
 - **可观测性**：每次 LLM 调用快照（`runtime/llm_calls/<step>.json`）、上下文压缩归档、`llm_call` / `context_compacted` 事件、token/成本/缓存命中统计、上下文透视弹窗。术语与 DSH 对齐：
@@ -113,6 +113,7 @@ npm run preview -- --port 4173    # http://127.0.0.1:4173
 | `LLM_TOOL_PRUNE_THRESHOLD_CHARS` / `..._HEAD_CHARS` / `..._TAIL_CHARS` | 压缩触发后工具结果 head/marker/tail 修剪，默认 8192 / 4096 / 1024 |
 | `MULTIJ_CONTEXT_COMPACTION` | 上下文管理总开关，默认 `true` |
 | `MULTIJ_MAIN_AGENT_MAX_TURNS` / `MULTIJ_SUBAGENT_MAX_TURNS` | 每个外层 turn 的最大 step 数（默认 24 / 16） |
+| `MULTIJ_MAX_SUBAGENT_DEPTH` | 子代理嵌套深度上限，默认 **1**：主 Agent 可派直接 SubAgent，但 SubAgent 不再派孙代理。设为 2 才开启第三层（仅 `general` 或自定义 `allow_nested_subagents=True` 的角色可用） |
 | `MULTIJ_ALLOW_SHELL` | 是否允许 `run_command`（默认 `false`） |
 | `MULTIJ_ACCESS_TOKEN` | 可选共享访问令牌；开启后 API 需 Cookie/Bearer |
 | `MULTIJ_HOST` / `MULTIJ_PORT` | 后端监听地址/端口，默认 `127.0.0.1` / `8787` |
@@ -188,7 +189,7 @@ $env:MULTIJ_FRONTEND_URL = "http://127.0.0.1:4173"   # 或本机实际预览端�
 ```
 
 - `verify` 的顺序：ruff → compileall → 前端 `npm run check` / `npm run build` / dist 断言 → `pytest`。
-- 当前自动化测试约 136 项；具体通过数、skip 项及前端构建 hash 以每次 `verify` 输出为准。
+- 当前自动化测试约 137 项；具体通过数、skip 项及前端构建 hash 以每次 `verify` 输出为准。
 - `browser_smoke.py` 覆盖：会话首页、执行轨迹、上下文透视、图表双轨/融合、暗色/亮色、协同成员入口、权限菜单、新建任务弹窗、角色模板/账单/回归/记忆/规则/MCP/设置/用户等全部侧栏视图、桌面与 390px 响应式。
 - Docker 相关内容可通过 `docker compose config -q` 静态检查；真正 `docker compose up --build` 需本机 Docker daemon 运行。GitHub Actions workflow 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)（Python 3.11–3.13 矩阵、前端构建、wheel-only package 校验）。
 

@@ -185,10 +185,11 @@ def test_parallel_subagent_execution_with_barrier(settings) -> None:
 class _BackgroundAndNestedProvider(LLMProvider):
     """Tests background=True + wait_subagents + nested depth=2 subagent + depth limit."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, expect_nested: bool = True) -> None:
         self._local = threading.local()
         self._turns: dict[str, int] = {}
         self._lock = threading.Lock()
+        self.expect_nested = expect_nested
 
     def begin_agent(self, agent_id: str, agent_type: str, role: str) -> None:
         self._local.agent_id = agent_id
@@ -232,6 +233,17 @@ class _BackgroundAndNestedProvider(LLMProvider):
             )
 
         if agent_type == "general":
+            if not self.expect_nested:
+                assert "spawn_subagent" not in {t["function"]["name"] for t in tools}
+                return LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="gr-flat",
+                            name="reply_to_parent",
+                            arguments={"status": "completed", "summary": "两层完成", "reply": "深度策略已生效。"},
+                        )
+                    ]
+                )
             if turn == 0:
                 return LLMResponse(
                     tool_calls=[
@@ -266,7 +278,8 @@ class _BackgroundAndNestedProvider(LLMProvider):
         )
 
 
-def test_background_and_nested_subagent_depth_limit(settings) -> None:
+def test_background_and_nested_subagent_depth_limit(make_settings) -> None:
+    settings = make_settings(max_subagent_depth=2)
     service = RunService(settings)
     brief = TaskBrief(title="后台与嵌套测试", description="验证 background=True + wait_subagents 与嵌套深度限制。")
     run = service.create_run(brief)
@@ -282,6 +295,25 @@ def test_background_and_nested_subagent_depth_limit(settings) -> None:
     assert len(final["subagents"]) == 2
     depths = sorted(sa["depth"] for sa in final["subagents"])
     assert depths == [1, 2]
+
+
+def test_default_subagent_depth_is_two_levels(make_settings) -> None:
+    settings = make_settings()
+    assert settings.max_subagent_depth == 1
+    service = RunService(settings)
+    brief = TaskBrief(title="默认两层团队", description="验证默认不启用孙代理。")
+    run = service.create_run(brief)
+    provider = _BackgroundAndNestedProvider(expect_nested=False)
+    orch = SubAgentOrchestrator(
+        settings,
+        service.db,
+        service.artifacts,
+        provider_factory=lambda _m=None: provider,
+    )
+    final = orch.run(run["id"])
+    assert final["status"] == "completed"
+    assert len(final["subagents"]) == 1
+    assert final["subagents"][0]["depth"] == 1
 
 
 class _BudgetProvider(LLMProvider):

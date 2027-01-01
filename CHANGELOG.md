@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — default to a two-level team
+
+- Changed the default `max_subagent_depth` from `2` to `1` (both the `Settings` dataclass and `load_settings()` env fallback): the default team is now Main Agent → direct SubAgent(s). A SubAgent cannot spawn a grandchild unless the operator explicitly sets `MULTIJ_MAX_SUBAGENT_DEPTH=2` and the parent role allows nesting.
+- Kept the recursive runtime test as an explicit opt-in (`make_settings(max_subagent_depth=2)`), and added a regression proving the default is depth 1 and a depth-1 `general` no longer receives `spawn_subagent`.
+- Documented `MULTIJ_MAX_SUBAGENT_DEPTH=1` in `.env.example` and README.
+
 ## Unreleased — UI audit follow-up (2027-01-01)
 
 - Fixed the `SubAgent 角色模板` → `查看协同成员` shortcut: `open-inspector-tab` now switches back to the chat workspace (and clears the member filter) before opening the inspector; previously the inspector state changed while the inspector was not rendered on the template page.

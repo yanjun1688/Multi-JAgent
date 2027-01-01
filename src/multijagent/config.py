@@ -44,7 +44,7 @@ class Settings:
     deploy_host: str = "127.0.0.1"
     deploy_port: int = 8765
     access_token: str = ""
-    max_subagent_depth: int = 2
+    max_subagent_depth: int = 1
     max_concurrent_subagents: int = 4
     max_subagents_per_run: int = 20
     subagent_max_turns: int = 24
@@ -233,7 +233,7 @@ def load_settings(root: str | Path | None = None) -> Settings:
         deploy_host=os.getenv("MULTIJ_DEPLOY_HOST", "127.0.0.1").strip() or "127.0.0.1",
         deploy_port=_read_int("MULTIJ_DEPLOY_PORT", 8765),
         access_token=os.getenv("MULTIJ_ACCESS_TOKEN", "").strip(),
-        max_subagent_depth=max(1, _read_int("MULTIJ_MAX_SUBAGENT_DEPTH", 2)),
+        max_subagent_depth=max(1, _read_int("MULTIJ_MAX_SUBAGENT_DEPTH", 1)),
         max_concurrent_subagents=max(1, _read_int("MULTIJ_MAX_CONCURRENT_SUBAGENTS", 4)),
         max_subagents_per_run=max(1, _read_int("MULTIJ_MAX_SUBAGENTS_PER_RUN", 20)),
         subagent_max_turns=max(4, _read_int("MULTIJ_SUBAGENT_MAX_TURNS", 16)),
