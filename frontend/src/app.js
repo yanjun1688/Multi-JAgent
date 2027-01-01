@@ -1812,6 +1812,10 @@
       state.chartScope = t.dataset.scope === 'all' ? 'all' : 'main';
       render();
     } else if (act === 'open-inspector-tab') {
+      // The inspector is rendered only in the chat workspace; from the role-template page
+      // switch back to the conversation first or the requested tab is invisible.
+      state.navView = 'chat';
+      state.selectedAgentFilter = null;
       state.inspectorOpen = true;
       try { localStorage.setItem('tix_inspector', '1'); } catch (e) { /* ignore */ }
       state.inspectorTab = t.dataset.tab || 'overview';

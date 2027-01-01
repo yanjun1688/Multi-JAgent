@@ -75,6 +75,27 @@ def main() -> int:
         check(page.locator(".tix-inspector").count() == 1, "right inspector opens on toggle")
         check(page.locator(".inspector-tab").count() == 4, "inspector has 4 segmented tabs")
         check(page.locator(".traj-summary").count() == 1, "trajectory summary strip renders")
+        # Role-template page states the template/instance distinction and its shortcut
+        # must switch back to chat before opening the members tab (inspector only renders there).
+        page.locator("[data-nav='agents']").click()
+        page.wait_for_selector("text=SubAgent 角色模板")
+        check("当前 run 已派发" in page.locator("body").inner_text(), "role-template catalog shows run instance counts")
+        members_shortcut = page.locator("[data-action='open-inspector-tab'][data-tab='members']")
+        check(members_shortcut.count() == 1, "role-template page has a view-members shortcut")
+        members_shortcut.click()
+        page.wait_for_selector(".tix-inspector")
+        check(
+            page.locator(".inspector-tab.active[data-tab='members']").count() == 1,
+            "view-members shortcut switches to chat and opens the members tab",
+        )
+        check(page.locator(".subagent-card").count() >= 1, "members tab renders collaborator instances")
+        page.locator(".inspector-tab[data-tab='overview']").click()
+        page.wait_for_selector(".traj-summary")
+        check(
+            "协同成员" in page.locator(".traj-legend-row").first.inner_text()
+            and "启动位置" in page.locator(".chart-card").first.inner_text(),
+            "chart shows collaborator count and neutral start-position line",
+        )
         # Open Context X-Ray drawer if available on this run
         if page.locator("[data-action='open-xray']").count():
             page.locator("[data-action='open-xray']").click()
@@ -155,6 +176,24 @@ def main() -> int:
         page.locator("button[data-action='close-directive']").first.click()
         page.wait_for_selector("#directive-form", state="detached")
         check(True, "directive modal opens and closes cleanly")
+
+        # Every sidebar workspace view should render without page errors or horizontal overflow.
+        for nav, label in (
+            ("agents", "role-template catalog"),
+            ("billing", "usage analytics"),
+            ("evals", "engineering regression view"),
+            ("memory", "memory view"),
+            ("rules", "project rules view"),
+            ("mcp", "MCP view"),
+            ("settings", "settings view"),
+            ("users", "users view"),
+            ("chat", "chat workspace"),
+        ):
+            page.locator(f"button.sider-nav-item[data-nav='{nav}']").click()
+            page.wait_for_timeout(300)
+            text = page.locator(".tix-center").first.inner_text().strip()
+            nav_overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+            check(bool(text) and nav_overflow <= 0, f"{label} renders without overflow")
 
         # Test mobile 390px
         mobile = open_page(390, 844, "workspace-mobile")
