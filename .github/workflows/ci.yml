@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   quality:
-    name: Python ${{ matrix.python-version }} · lint & full test suite
+    name: Python ${{ matrix.python-version }} · lint, frontend build & full test suite
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -29,24 +29,71 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Lint Python
         run: python -m ruff check src tests
-      - name: Syntax-check frontend JavaScript
+      # 前端是独立工程（frontend/），有自己的依赖与构建链：这里做真实
+      # 安装 + 语法校验 + 生产构建 + 产物契约断言，替代旧的 node --check 静态目录检查。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: ${{ hashFiles('frontend/package-lock.json') != '' && 'npm' || '' }}
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
         run: |
-          shopt -s globstar nullglob
-          files=(src/multijagent/web/static/**/*.js)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "No frontend JavaScript files found" >&2
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            echo "::warning::frontend/package-lock.json 缺失，回退到 npm install"
+            npm install --no-audit --no-fund
+          fi
+      - name: Syntax-check frontend JavaScript
+        working-directory: frontend
+        run: npm run check
+      - name: Build frontend production bundle
+        working-directory: frontend
+        run: npm run build
+      - name: Assert frontend build artifacts
+        run: |
+          set -euo pipefail
+          index=frontend/dist/index.html
+          test -f "$index"
+          grep -q 'id="app"' "$index"
+          if grep -q '/static/' "$index"; then
+            echo "dist/index.html 仍引用旧的 /static/ 托管路径" >&2
             exit 1
           fi
-          for file in "${files[@]}"; do
-            echo "node --check $file"
-            node --check "$file"
+          if grep -q '/src/' "$index"; then
+            echo "dist/index.html 仍引用未构建的 /src/ 入口" >&2
+            exit 1
+          fi
+          mapfile -t refs < <(grep -oE '/assets/[A-Za-z0-9._-]+\.(js|css)' "$index" | sort -u)
+          if [ "${#refs[@]}" -eq 0 ]; then
+            echo "dist/index.html 没有引用带 hash 的 /assets/*.js|css" >&2
+            exit 1
+          fi
+          js_refs=0
+          css_refs=0
+          for ref in "${refs[@]}"; do
+            file="frontend/dist/${ref#/}"
+            echo "verify asset $file"
+            test -f "$file"
+            case "$ref" in
+              *.js) js_refs=$((js_refs + 1)) ;;
+              *.css) css_refs=$((css_refs + 1)) ;;
+            esac
           done
+          test "$js_refs" -ge 1
+          test "$css_refs" -ge 1
+          ls frontend/dist/assets/*.js >/dev/null
+          ls frontend/dist/assets/*.css >/dev/null
+          ls frontend/dist/assets/home-backdrop*.jpg >/dev/null
+          echo "frontend dist OK: ${#refs[@]} hashed refs, $js_refs js, $css_refs css"
       - name: Run unit and integration tests
         timeout-minutes: 25
         run: python -m pytest -rf
 
   package:
-    name: Verify wheel bundles runtime assets
+    name: Verify wheel ships API only (no legacy web assets)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -61,5 +108,5 @@ jobs:
           python -m venv /tmp/mj-wheel-venv
           /tmp/mj-wheel-venv/bin/python -m pip install dist/*.whl
           cd /tmp
-          /tmp/mj-wheel-venv/bin/python -c "from importlib import resources; root = resources.files('multijagent.web') / 'static'; required = ['index.html', 'styles.css', 'app.js', 'js/constants.js', 'js/inspector.js', 'js/users.js', 'js/views_workspace.js', 'assets/home-backdrop.jpg']; missing = [name for name in required if not root.joinpath(name).is_file()]; assert not missing, f'wheel is missing web assets: {missing}'; from multijagent.web.app import create_app; create_app(); print(f'bundled web assets OK: {len(required)} files')"
+          /tmp/mj-wheel-venv/bin/python -c "from importlib import resources; root = resources.files('multijagent.web'); static = root / 'static'; assert not static.exists() or not [e.name for e in static.iterdir()], 'wheel 仍打包了前端静态资源，前端应只存在于独立 frontend/ 工程'; assert not (static / 'index.html').is_file(), 'wheel 不应包含 index.html'; from multijagent.web.app import create_app; app = create_app(); paths = {getattr(r, 'path', '') for r in app.routes}; assert '/' not in paths, f'后端不应再暴露页面路由: {sorted(paths)}'; assert '/api/health' in paths; print('wheel ships API only: OK')"
           /tmp/mj-wheel-venv/bin/multijagent agents

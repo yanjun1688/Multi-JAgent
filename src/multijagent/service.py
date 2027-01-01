@@ -692,12 +692,17 @@ class RunService:
 
         system_changed = bool(prev and prev.get("system_hash") != cur.get("system_hash"))
         tools_changed = bool(prev and prev.get("tools_hash") != cur.get("tools_hash"))
+        prev_len = len(prev_msgs)
+        cur_len = len(cur_msgs)
+        prefix_fully_reused = bool(prev is not None and prev_len > 0 and prefix_reused >= prev_len)
         delta_messages = (len(cur_msgs) - len(prev_msgs)) if prev else len(cur_msgs)
         delta_tokens = (int(cur.get("prompt_tokens") or 0) - int(prev.get("prompt_tokens") or 0)) if prev else int(cur.get("prompt_tokens") or 0)
         cur_hit = float(cur.get("cache_hit_rate") or 0.0)
         prev_hit = float(prev.get("cache_hit_rate") or 0.0) if prev else None
         cur_cached = int(cur.get("cached_tokens") or 0)
         prev_cached = int(prev.get("cached_tokens") or 0) if prev else 0
+        hit_drop = (prev_hit - cur_hit) if prev_hit is not None else 0.0
+        cached_dropped = bool(prev_cached > 0 and cur_cached < int(prev_cached * 0.85))
 
         if prev is None:
             attribution = {
@@ -705,7 +710,13 @@ class RunService:
                 "title": "本步缓存归因：首次调用冷启动",
                 "detail": f"{cur.get('agent_label')} 首次调用模型 {cur.get('model')}，正在建立前缀缓存基线。",
             }
-        elif prev_hit is not None and (prev_hit - cur_hit) >= 0.15 and prev_cached > 0 and cur_cached >= int(prev_cached * 0.85):
+        elif (
+            not tools_changed
+            and prefix_fully_reused
+            and prev_cached > 0
+            and hit_drop >= 0.15
+            and cur_cached >= int(prev_cached * 0.85)
+        ):
             attribution = {
                 "kind": "large_append",
                 "title": "本步缓存归因：前缀命中，新增内容较多",
@@ -714,23 +725,41 @@ class RunService:
                     f"因本步新增约 {max(0, delta_tokens)} tok 导致命中占比临时稀释。"
                 ),
             }
-        elif prev_hit is not None and (prev_hit - cur_hit) >= 0.15 and prev_cached > 0 and cur_cached < int(prev_cached * 0.85):
-            if system_changed or tools_changed:
-                reason = "系统提示词或工具声明发生变化，导致前缀缓存失效重建。"
-            elif delta_messages < 0 or prefix_reused < len(prev_msgs) - 1:
-                reason = "触发上下文压缩或历史裁剪，前缀哈希变化导致缓存重算。"
+        elif tools_changed or not prefix_fully_reused or (hit_drop >= 0.15 and cached_dropped):
+            # A real prefix change (message rewrite/compaction/tool schema change)
+            # or an externally observed cache-capacity drop both cost money and
+            # belong in the cache-break bucket.  Decide the reason from hashes
+            # first, not from the coarse system/tools flags: e.g. compaction can
+            # also remove an old system reminder in the same operation.
+            if tools_changed:
+                reason = "工具声明发生变化，旧前缀缓存需要按新工具集重建。"
+            elif not prefix_fully_reused:
+                if delta_messages < 0 or cur_len < prev_len:
+                    reason = "触发上下文压缩或历史裁剪，旧消息前缀被摘要/修剪替换，缓存需要重算。"
+                elif system_changed:
+                    reason = "系统提示词或旧消息前缀发生变化，导致缓存需要重算。"
+                else:
+                    reason = "旧消息前缀哈希发生变化，导致缓存需要重算。"
+            elif system_changed:
+                reason = "旧消息前缀完全复用，但网关报告的缓存命中下降（可能为缓存过期或路由切换）。"
             else:
-                reason = "上游模型网关缓存过期或路由节点切换，前缀重新建立。"
+                reason = "旧消息前缀完全复用，但网关报告的缓存命中下降（可能为缓存过期或路由切换）。"
             attribution = {
                 "kind": "cache_break",
                 "title": "本步缓存归因：前缀缓存回退",
                 "detail": reason,
             }
         else:
+            detail = (
+                f"与第 {prev.get('step')} 步相比工具声明未变，旧前缀 {prefix_reused}/{prev_len} 条消息哈希完全复用；"
+                f"网关命中 {prev_hit * 100:.1f}% → {cur_hit * 100:.1f}%。"
+            )
+            if system_changed:
+                detail += "本轮另有系统消息追加（例如轮次提醒），未改变已复用的旧前缀。"
             attribution = {
                 "kind": "cache_hit",
                 "title": "本步缓存归因：前缀稳定命中",
-                "detail": f"与第 {prev.get('step')} 步相比系统提示词与工具声明未变，前缀 {prefix_reused}/{len(cur_msgs)} 条消息完全复用。",
+                "detail": detail,
             }
 
         cur["total_steps"] = max(total_steps, step)
@@ -739,6 +768,8 @@ class RunService:
         cur["system_changed"] = system_changed
         cur["tools_changed"] = tools_changed
         cur["prefix_reused_count"] = prefix_reused
+        cur["prev_message_count"] = prev_len if prev else 0
+        cur["prefix_fully_reused"] = prefix_fully_reused
         cur["delta_messages"] = delta_messages
         cur["delta_tokens"] = delta_tokens
         cur["attribution"] = attribution

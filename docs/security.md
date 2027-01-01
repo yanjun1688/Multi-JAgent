@@ -97,7 +97,7 @@ Multi-JAgent 的定位是**在本地/受控环境中运行的多 Agent 交付编
 
 - 默认空 = 保持原设计：只应绑定回环 `127.0.0.1`。**如果控制台监听任何非回环地址，必须设置强随机 `MULTIJ_ACCESS_TOKEN`。**
 - 开启后，除 `/api/health`、`/api/ready`、`/api/auth/status`、`/api/auth/login` 外，所有 `/api/*`（包括 `/api/meta`、所有 run API、导出、SSE、`/api/docs`）要求 Bearer 或登录 Cookie。健康/就绪公开是负载均衡探针语义；`/openapi.json` 是 FastAPI 默认公开 schema，不含运行数据或密钥。
-- Cookie：`multij_access`，HttpOnly、SameSite=Strict、Path=/、7 天 Max-Age；未设 `Secure`（当前用于本地 HTTP；如终止 TLS 在反代，须在反代加 Secure/HTTPS）。Cookie 直接保存配置的令牌值，与其他会话共享。令牌比较用 `hmac.compare_digest`。
+- Cookie：`multij_access`，HttpOnly、SameSite=Strict、Path=/、7 天 Max-Age；`Secure` 由 `MULTIJ_COOKIE_SECURE`（默认 `false`）控制 —— **HTTPS 部署必须置 `true`**，本地 http 验证保持 `false`（否则浏览器不落地 Cookie）。Cookie 直接保存配置的令牌值，与其他会话共享。令牌比较用 `hmac.compare_digest`。
 - `POST /api/auth/login` 把 token 放 JSON body；错误统一 401 “访问令牌不正确”，不返回长度/前缀。没有逐步退避/锁定机制；公网部署需要反代限速、审计与 TLS。
 - 同一令牌适合“单操作者/一个小团队的本机或内网控制台”。它**不提供**用户身份、各用户权限区分、会话撤销列表、令牌轮换、SSO/MFA、多租户隔离；离开回环或多人共享前应改用 OIDC/反代认证并做 RBAC。
 - 前端登录门仅存 UI 状态，令牌由用户输入到 password input，POST 后由服务端 HttpOnly Cookie 持有；不写入 localStorage、meta、数据库、运行事件或错误日志。
@@ -125,3 +125,12 @@ Multi-JAgent 的定位是**在本地/受控环境中运行的多 Agent 交付编
 ### 5. 新端点暴露面总结
 
 开启访问令牌前，本地 `/api/runs/{id}/export` 与 SSE 与原有 API 同级受回环信任保护。开启后遵循同一 401 校验；导出校验 run 存在后才读取产物；SSE 先 404 再进入流。`/api/auth/login`/`status` 是仅有的匿名 auth 接口；`/api/auth/logout` 自身要求已认证。
+
+### 6. 前后端分离后的托管与代理边界（Multi-JAgent 自身）
+
+- 后端 `src/multijagent/web/` **只提供 `/api/*` 与 `/openapi.json`**，不再托管任何页面：`GET /`、`GET /index.html`、`GET /static/*` 一律 404。登录门由独立前端工程 `frontend/` 在浏览器侧根据 `/api/auth/status` 与 401 响应渲染，不再依赖"后端返回静态壳页"。
+- 前端产物（`frontend/dist`）由 Vite dev/preview 或 nginx 托管，`/api/` 与 `/openapi.json` 由**同源代理**转发到后端。代理层刻意不改写身份语义：`changeOrigin: false`（Vite）、nginx `proxy_pass` 不带 URI、**不使用** `proxy_cookie_path`/`proxy_cookie_domain`、`proxy_redirect off`。任何 `Set-Cookie` 改写或跨站拓扑都会削弱/破坏 `SameSite=Strict`，属于**不支持**的部署方式。
+- 缓存与响应头由反向代理补齐：`/index.html` 不缓存（`no-store`），`/assets/*` 带内容 hash 可 `immutable` 长缓存；nginx 侧 `add_header` 不继承，需在每个 `location` 内重复声明 `X-Content-Type-Options: nosniff`、`Referrer-Policy`、`X-Frame-Options`。`/api/*` 仍由后端统一下发 `Cache-Control: no-store`（SSE 覆盖为 `no-cache, no-transform`）。
+- 前端工程 `frontend/` 仍**不使用** `eval`/`new Function`、不引用任何 CDN/外链字体/外链脚本（契约测试持续断言），因此引入 Vite 构建链并未引入第三方运行时资源；`vite` 仅为 devDependency，不进产物运行时。
+- 新增网络面：容器部署时前端 nginx 监听宿主 8080、后端 8787/8765。8080 一旦对外暴露，等同于把控制台入口对外暴露 —— 仍需 `MULTIJ_ACCESS_TOKEN`（或外层网关认证）+ TLS；不要把 `frontend` 服务暴露到公网而只保护 8787。
+- 尚未验证项（如实记录）：`deploy/nginx/frontend.conf` 未在 nginx 容器内执行 `nginx -t`，SSE 穿透与 Cookie 落地未经真实 nginx 链路实测，`docker build` 未在改造环境中真实执行。详见 [docs/frontend-backend-separation.md](frontend-backend-separation.md) 第 11 节。

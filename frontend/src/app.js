@@ -11,7 +11,7 @@
     renderBillingView, renderEvalsView, resolveActiveProjectPath,
     renderMemoryView, renderRulesView, renderMcpView, renderSettingsView, renderAgentsView,
   } = window.MJ.views;
-  // 用户与权限管理视图（由 /static/js/users.js 在 app.js 之前挂载到 window.MJ）
+  // 用户与权限管理视图（由 src/js/users.js 在 app.js 之前挂载到 window.MJ）
   const { renderUsersView } = window.MJ;
 
   const PERSONAS = [

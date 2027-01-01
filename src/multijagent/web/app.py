@@ -1,4 +1,10 @@
-"""FastAPI control plane for the Multi-JAgent delivery dashboard."""
+"""FastAPI control plane for Multi-JAgent.
+
+This module exposes a pure JSON/SSE API surface (`/api/*`, `/openapi.json`,
+`/api/docs`). It does NOT serve any HTML/CSS/JS assets: the browser UI lives in
+the standalone `frontend/` project (Vite dev server in development, static build
+deployed separately in production) and talks to this service over HTTP.
+"""
 
 from __future__ import annotations
 
@@ -6,13 +12,11 @@ import asyncio
 import hmac
 import json
 import time
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Response as FastAPIResponse
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import __version__
@@ -22,7 +26,6 @@ from ..models import PermissionMode, TaskBrief
 from ..service import STARTER_GOALS, RunService, ServiceError
 from ..users import USER_PUBLIC_PATHS, UserService, build_user_router, resolve_credential
 
-WEB_DIR = Path(__file__).resolve().parent / "static"
 AUTH_COOKIE = "multij_access"
 PUBLIC_API_PATHS = {"/api/health", "/api/ready", "/api/auth/login", "/api/auth/status"}
 # 用户模块公开端点（注册 / 登录）与 web 层共用同一常量源，避免两边漂移。
@@ -169,6 +172,8 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
         principal = resolve_credential(request, settings, user_service)
         request.state.principal = principal
         authorized = True
+        # 本服务只提供 /api/* 数据面，鉴权仅覆盖 /api/ 前缀（/openapi.json、/api/docs
+        # 等 FastAPI 自带端点维持既有行为，不额外拦截）。前端由独立工程承载。
         if (
             settings.access_token
             and path.startswith("/api/")
@@ -549,13 +554,6 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
         record = service.get_artifact(artifact_id)
         record.pop("path", None)
         return record
-
-    if WEB_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
-
-    @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
-        return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
     return app
 

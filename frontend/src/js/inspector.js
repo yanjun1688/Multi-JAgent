@@ -21,7 +21,10 @@
     const events = run?.events || [];
     const subs = run?.subagents || [];
     const llmCalls = events.filter((e) => e.type === 'llm_call');
-    const contextWindow = 128_000;
+    const contextWindow = Math.max(1, Number(state?.meta?.provider?.context_window_tokens) || 128_000);
+    const summaryUsage = events
+      .filter((e) => e.type === 'context_compacted' && e.data?.phase === 'summary' && e.data?.usage)
+      .map((e) => e.data.usage);
 
     let allPoints = [];
     if (llmCalls.length) {
@@ -157,9 +160,12 @@
       });
     }
 
-    const totalCostUsd = allPoints.reduce((s, p) => s + (Number(llmCalls[p.idx - 1]?.data?.cost_usd) || 0), 0);
-    const totalCostCny = allPoints.reduce((s, p) => s + (Number(llmCalls[p.idx - 1]?.data?.cost_cny) || 0), 0);
-    const totalSavingsUsd = allPoints.reduce((s, p) => s + (Number(llmCalls[p.idx - 1]?.data?.cached_savings_usd) || 0), 0);
+    const summaryCostUsd = summaryUsage.reduce((s, u) => s + (Number(u.cost_usd) || 0), 0);
+    const summaryCostCny = summaryUsage.reduce((s, u) => s + (Number(u.cost_cny) || 0), 0);
+    const summarySavingsUsd = summaryUsage.reduce((s, u) => s + (Number(u.cached_savings_usd) || 0), 0);
+    const totalCostUsd = allPoints.reduce((s, p) => s + (Number(llmCalls[p.idx - 1]?.data?.cost_usd) || 0), 0) + summaryCostUsd;
+    const totalCostCny = allPoints.reduce((s, p) => s + (Number(llmCalls[p.idx - 1]?.data?.cost_cny) || 0), 0) + summaryCostCny;
+    const totalSavingsUsd = allPoints.reduce((s, p) => s + (Number(llmCalls[p.idx - 1]?.data?.cached_savings_usd) || 0), 0) + summarySavingsUsd;
 
     return {
       hasRealLlm: llmCalls.length > 0,
@@ -303,7 +309,7 @@
           <span>总用量 <strong>${escapeHtml(formatCompactTokens(totalTok))}</strong></span>
           <span>吞吐 <strong>${metrics.avgTps > 0 ? `${metrics.avgTps.toFixed(1)} t/s` : '--'}</strong></span>
           <span>峰值 <strong>${metrics.peakCtxPct.toFixed(1)}%</strong></span>
-          <span class="is-cache" title="当前范围: ${metrics.cacheHitPct.toFixed(1)}% · 热缓存(不含首轮): ${metrics.warmCacheHitPct.toFixed(1)}% · 含子代理: ${metrics.allCacheHitPct.toFixed(1)}%">缓存 <strong>${metrics.hasRealLlm ? `${metrics.cacheHitPct.toFixed(1)}%` : '--'}</strong></span>
+        <span class="is-cache" title="当前范围: ${metrics.cacheHitPct.toFixed(1)}% · 热缓存(不含首轮): ${metrics.warmCacheHitPct.toFixed(1)}% · 含子代理: ${metrics.allCacheHitPct.toFixed(1)}%（均不含压缩摘要调用）">缓存 <strong>${metrics.hasRealLlm ? `${metrics.cacheHitPct.toFixed(1)}%` : '--'}</strong></span>
           ${metrics.totalCostCny > 0 ? `<span title="约 $${metrics.totalCostUsd.toFixed(4)} · 缓存节省 $${metrics.totalSavingsUsd.toFixed(4)}">费用 <strong>¥${metrics.totalCostCny.toFixed(3)}</strong></span>` : ''}
           <span>模型 <strong>${escapeHtml(run.model)}</strong></span>
         </div>

@@ -301,7 +301,9 @@ def test_optional_access_token_protects_api_and_supports_login_cookie(make_setti
     service.create_run(TaskBrief(title="Auth Test", description="Testing optional access token protection."))
     app = create_app(settings, service=service)
     with TestClient(app) as client:
-        assert client.get("/").status_code == 200
+        # 前后端分离：后端只提供 /api/*，页面与静态资源由独立 frontend 工程提供。
+        assert client.get("/").status_code == 404
+        assert client.get("/static/app.js").status_code == 404
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/ready").status_code == 200
         status = client.get("/api/auth/status").json()
@@ -311,7 +313,9 @@ def test_optional_access_token_protects_api_and_supports_login_cookie(make_setti
         assert "需要访问令牌" in protected.json()["detail"]
         assert client.get("/api/runs").status_code == 401
         assert client.get("/api/docs").status_code == 401
-        assert client.get("/static/app.js").status_code == 200  # shell assets remain public
+        # 前端已分离：后端不再公开任何静态资源，未登录公开面只剩 /api/health、/api/ready。
+        assert client.get("/index.html").status_code == 404
+        assert client.get("/static/styles.css").status_code == 404
 
         wrong = client.post("/api/auth/login", json={"token": "not-the-token"})
         assert wrong.status_code == 401

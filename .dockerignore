@@ -18,3 +18,7 @@ scripts
 .env.*
 !.env.example
 *.log
+# 前端：源码需要进入构建上下文（frontend-build stage），依赖与产物排除
+frontend/node_modules
+frontend/dist
+frontend/.vite

@@ -532,6 +532,7 @@ class SubAgentRuntime:
                 "before_chars": before_chars,
                 "after_chars": after_chars,
                 "archive": archive_path,
+                "summary_model": model_name,
                 "usage": usage,
                 "duration_ms": duration_ms,
             },

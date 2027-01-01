@@ -1,6 +1,39 @@
+# Multi-JAgent 前后端分离部署拓扑
+#
+#   ┌──────────── 浏览器 ────────────┐
+#   │  http://127.0.0.1:8080/        │
+#   └───────────────┬────────────────┘
+#                   │ (同一个源，/api 由 nginx 反代)
+#            ┌──────▼───────┐        /api/* 与 /openapi.json
+#            │   frontend   │ ─────────────────────────────┐
+#            │ nginx:1.27   │  8080:80 → 容器 80           │
+#            │  (静态 dist) │                              │
+#            └──────────────┘                              │
+#                                                    ┌─────▼──────┐
+#                                                    │ multijagent│  8787:8787 API
+#                                                    │  (FastAPI) │  8765:8765 deploy
+#                                                    └────────────┘
+#
+# 说明：
+#   * 静态前端已从后端剥离——`multijagent` 容器只提供 /api/* 与 /openapi.json，
+#     对 `GET /`、`GET /static/*` 一律返回 404，这是预期行为，不是故障。
+#   * 前端静态产物由 Dockerfile 的 `frontend-build` stage 构建（node:22-alpine），
+#     再由 `frontend` stage（nginx:1.27-alpine）托管，并通过 deploy/nginx/frontend.conf
+#     把 /api/ 与 /openapi.json 原样反代到同一网络内的服务名 multijagent:8787。
+#   * 浏览器始终只面对 8080 这一个源，因此后端下发的 HttpOnly + SameSite=Strict
+#     Cookie（multij_access）与 SSE（/api/runs/{id}/events/stream）都能正常工作。
+#   * 两个服务都用同一份 Dockerfile 构建，靠 `target` 区分产物；Dockerfile 的最后一个
+#     stage 是 backend，所以单独 `docker build .` 的行为与改造前一致。
+
 services:
+  # ------------------------------------------------------------------------- #
+  # API 服务：只提供 /api/* 数据面与 /openapi.json，不再托管任何前端静态文件
+  # ------------------------------------------------------------------------- #
   multijagent:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: backend
     image: multi-jagent:1.0.0
     container_name: multijagent-control
     ports:
@@ -40,6 +73,31 @@ services:
       interval: 30s
       timeout: 4s
       start_period: 8s
+      retries: 3
+
+  # ------------------------------------------------------------------------- #
+  # 前端服务：nginx 托管 Vite 构建产物，并把 /api/* 与 /openapi.json 反代到 API
+  # ------------------------------------------------------------------------- #
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: frontend
+    image: multi-jagent-frontend:1.0.0
+    container_name: multijagent-frontend
+    ports:
+      # 宿主机 8080 → 容器 80；浏览器只需访问 http://127.0.0.1:8080
+      - "8080:80"
+    depends_on:
+      multijagent:
+        # API 健康（/api/health）之后才起 nginx，避免首屏请求打到还没就绪的上游
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 4s
+      start_period: 5s
       retries: 3
 
 volumes:

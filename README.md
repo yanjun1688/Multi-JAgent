@@ -2,7 +2,8 @@
 
 **七个专家角色，一条可审计、可控制、可恢复、可导出的真实交付流水线。** 从一句需求出发，依次经过需求分析 → 产品规划 → UI 设计 → 前端开发 → 后端开发 → 测试验证 → 运维部署，交付一个**真实运行、真实测试、真实部署**的软件，而不是一组看起来合理的文档。
 
-- 控制台（当前本机会话）：<http://127.0.0.1:8787>
+- 前端控制台（**前后端已分离**）：容器 <http://127.0.0.1:8080> · 本地 preview <http://127.0.0.1:4173> · 开发 <http://127.0.0.1:5173>
+- 后端 API <http://127.0.0.1:8787>：**只提供 `/api/*` 与 `/openapi.json`**，不再托管页面；直接访问 `GET /`、`/index.html`、`/static/*` 返回 **404 属预期**
 - 示例应用 DeskFlow（当前本机会话）：<http://127.0.0.1:8765>
 - 项目位置：`D:\Project\Multi-JAgent`（Python 3.11+；`.venv` 已创建）
 - 当前 `.env` 已配置 DeepSeek 兼容网关 `deepseek-flash`；**默认运行真实模型会消耗 Token**（Key 只存在被 `.gitignore` 忽略的 `.env`，不提交、不显示、不写入数据库/日志）
@@ -77,7 +78,7 @@
 | 访问保护 | `MULTIJ_ACCESS_TOKEN` | 可选；开启后 API 需 Bearer 或 HttpOnly+SameSite=Strict 登录 Cookie；控制台有登录门与退出；健康/就绪探针公开 |
 | 恢复归属 | `runs.worker_pid` | 启动时仅中断 owner 已死的运行；CLI 长跑中打开新控制台不会误标 interrupted |
 | 领域通用化 | 任意 brief / `contracts.md` | 前端/后端/QA/DevOps 提示词实现“本次契约”，不再硬编码 DeskFlow 业务；仅平台入口契约保持固定 |
-| 质量护栏 | `scripts/browser_smoke.py`、测试 | Playwright 可选实机走查；v2 新测试覆盖取消/恢复/导出/鉴权/SSE/预算/压缩事故；`ruff`、`compileall`、`node --check` |
+| 质量护栏 | `scripts/browser_smoke.py`、测试 | Playwright 可选实机走查；v2 新测试覆盖取消/恢复/导出/鉴权/SSE/预算/压缩事故；`ruff`、`compileall`、前端 `npm run check` + `npm run build` + dist 断言 |
 
 **v2 的真实事故与修复**：长跑中模型曾把第一版压缩占位符写入 `app/main.py`，且反复复用被省略的写入参数。最终实现不再修改 assistant 工具调用参数（避免任何“可复制的假内容”）；成功写入的完整轮次替换为 `system` 摘要，失败轮次保持原文；写入层还会拒绝明显占位符。真实运行在修复后继续完成，相关过程详见 [CHANGELOG](CHANGELOG.md) 与架构文档 13.1。
 
@@ -88,8 +89,8 @@
 ### 环境要求
 
 - Python 3.11 及以上（本机验证：3.11.9）
-- 可选：Node.js 18+（只用于 `node --check` 的 JS 语法检查；运行不依赖前端构建）
-- 可选：Docker Desktop（本机 Docker daemon 未启动；Compose 静态检查通过，镜像构建由 CI 覆盖）
+- Node.js 20.19+ 或 22+（**构建/开发前端控制台 `frontend/` 必需**；只运行后端 API 时不需要 Node）
+- 可选：Docker Desktop（本机 Docker daemon 未启动；`docker compose config -q` 静态检查通过，镜像构建由 CI 覆盖）
 - 首次安装依赖需要访问 PyPI；Demo 示例运行本身**完全离线**（无 CDN、无远程字体、无外部服务）
 
 ```powershell
@@ -123,14 +124,30 @@ $env:MULTIJ_PROVIDER='demo'; .\.venv\Scripts\python.exe -m multijagent run --dem
 
 > 真实模式会消耗 Token，耗时通常从数分钟到数十分钟，取决于任务规模、模型输出的文档/代码量和返工次数。开始前请设置可接受的 `LLM_MAX_TOTAL_TOKENS`；当前 `.env` 为这次端到端验证临时设了较高预算，建议按你的费用预算调整。Brief、模型读取的产物/工作区和工具结果会发送给你配置的网关；不要放入敏感凭据或未授权数据。
 
-**C. 启动/重启控制台**
+**C. 启动/重启控制台（前后端分离）**
+
+后端只提供 API，页面由独立的前端工程 `frontend/`（Vite）提供；生产形态由 nginx 托管静态资源并反代 `/api`。
 
 ```powershell
+# 1) 后端 API（默认 127.0.0.1:8787；只出 /api/* 与 /openapi.json，GET / 返回 404 属预期）
 # 当前 .env 为真实 openai 配置；控制台将展示真实运行并允许发起真实交付
 .\.venv\Scripts\python.exe -m multijagent dashboard --port 8787
 # 免费本地体验可用独立 demo 配置（示例，不影响生产 .env）：
 $env:MULTIJ_PROVIDER='demo'; .\.venv\Scripts\python.exe -m multijagent dashboard --port 8788; Remove-Item Env:MULTIJ_PROVIDER
+
+# 2) 前端控制台（二选一；Node.js 20.19+/22+）
+cd frontend
+npm install
+npm run dev        # 开发服务器 http://127.0.0.1:5173，/api 与 /openapi.json 代理到 MULTIJ_API_TARGET（默认 http://127.0.0.1:8787）
+npm run build; npm run preview -- --port 4173   # 构建并预览产物 http://127.0.0.1:4173（可用 MULTIJ_PREVIEW_API_TARGET 指定预览期代理目标）
+
+# 3) 生产形态（Docker：frontend = nginx，backend = API）→ 打开 http://127.0.0.1:8080
+docker compose build; docker compose up -d
 ```
+
+- 代理相关的环境变量：`MULTIJ_API_TARGET`（dev/预览默认 `http://127.0.0.1:8787`）、`MULTIJ_PREVIEW_API_TARGET`（覆盖 preview 目标）、`MULTIJ_FRONTEND_URL`（`multijagent dashboard --open` 打开的前端地址，默认 `http://127.0.0.1:4173`）。
+- 公开端点（无需凭据）：`/api/health`、`/api/ready`、`/api/meta`、`/api/docs`、`/openapi.json`、`/api/auth/status`、`/api/auth/login`；实时事件（SSE）为 `GET /api/runs/{run_id}/events/stream`；登录 Cookie 名为 `multij_access`。
+- 详情见 [frontend/README.md](frontend/README.md)、[deploy/README.md](deploy/README.md)、[docs/frontend-backend-separation.md](docs/frontend-backend-separation.md)。
 
 控制台：总览指标与最近的交付、运行账本（状态筛选/搜索）、七阶段运行详情、逐项门禁与尝试次数、产物 Markdown/源码/HTML 沙箱预览、审计事件、角色矩阵、系统配置。运行中通过 **SSE + 轮询**自动刷新；支持**取消、继续/恢复、导出交付包、复制/下载产物**。真实 Provider 下新建弹窗带三个可一键填入的模板（团队 OKR、客户拜访、活动报名）。
 
@@ -145,12 +162,13 @@ $env:MULTIJ_PROVIDER='demo'; .\.venv\Scripts\python.exe -m multijagent dashboard
 - 自己验证项目：
   ```powershell
   .\scripts\verify.ps1
-  # ruff check → compileall → node --check → pytest（最新用例数与结果见第 9 节）
+  # ruff check → compileall → 前端 npm run check + npm run build + dist 断言 → pytest（最新用例数与结果见第 9 节）
   ```
 - 可选真实浏览器走查（需要全局/本机 Playwright + Chrome；不修改数据）：
   ```powershell
   pip install -e ".[browser]"
-  python scripts/browser_smoke.py --dashboard-url http://127.0.0.1:8787 --app-url http://127.0.0.1:8765
+  # --dashboard-url 指向**前端**控制台（默认 http://127.0.0.1:4173，可用 MULTIJ_FRONTEND_URL 覆盖）；后端 8787 只出 API
+  python scripts/browser_smoke.py --dashboard-url http://127.0.0.1:4173
   ```
 
 ---
@@ -225,7 +243,7 @@ MULTIJ_REQUEST_TIMEOUT=600
 | `MULTIJ_LOCKOUT_THRESHOLD` | `5` | 连续登录失败达该次数即锁定账号（最小 2） |
 | `MULTIJ_LOCKOUT_MINUTES` | `10` | 账号锁定时长，单位分钟（最小 1） |
 | `MULTIJ_COOKIE_SECURE` | `false` | Cookie `Secure` 开关；**仅 HTTPS 部署时设 `true`**，本地 http 保持 `false` |
-| `MULTIJ_HOST` / `MULTIJ_PORT` | `127.0.0.1` / `8787` | 控制台监听 |
+| `MULTIJ_HOST` / `MULTIJ_PORT` | `127.0.0.1` / `8787` | **API 监听（前端已分离，不再托管页面）** |
 | `MULTIJ_DEPLOY_HOST` / `MULTIJ_DEPLOY_PORT` | `127.0.0.1` / `8765` | 托管应用首选监听地址/端口；占用时自动避让/选空闲端口 |
 | `MULTIJ_HOME` | 当前目录 | 数据/运行根目录 |
 | `MULTIJ_DATA_DIR` / `MULTIJ_RUNS_DIR` | `data` / `runs` | 可分别覆盖 |
@@ -302,6 +320,7 @@ flowchart LR
 multijagent --version
 multijagent run [--demo | --task "需求描述" [--title "标题"]] [--provider demo|openai] [--port N] [--json] [--verbose]
 multijagent dashboard [--host 127.0.0.1] [--port 8787] [--open]
+# 后端只提供 API；--open 打开 MULTIJ_FRONTEND_URL（默认 http://127.0.0.1:4173），不会打开 8787 根路径
 multijagent status [RUN_ID] [--json] [--limit 20]
 multijagent resume RUN_ID [--note "给恢复阶段的操作者说明"] [--json] [--verbose]
 multijagent cancel RUN_ID [--json]
@@ -353,7 +372,7 @@ print(service.get_artifact(run["artifacts"][0]["id"])["content"][:200])
 | GET | `/api/artifacts/{id}` | 产物元数据 + UTF-8 文本内容（不暴露服务器 path） |
 | GET | `/api/docs` | Swagger UI（OpenAPI 在 `/openapi.json`）；开启访问令牌后 `/api/docs` 需要认证 |
 
-开启 `MULTIJ_ACCESS_TOKEN` 后，除 `/api/health`、`/api/ready`、`/api/auth/status`、`/api/auth/login` 外的 `/api/*` 需要 `Authorization: Bearer <token>` 或登录 Cookie；静态页面保持可打开以显示登录门。导出与 SSE 使用同一认证（EventSource 自动带同源 Cookie）。见 [security](docs/security.md)。
+开启 `MULTIJ_ACCESS_TOKEN` 后，除 `/api/health`、`/api/ready`、`/api/auth/status`、`/api/auth/login` 外的 `/api/*` 需要 `Authorization: Bearer <token>` 或登录 Cookie；前端 `frontend/` 的静态资源本身公开，登录门由前端渲染；后端 8787 不再托管任何页面。导出与 SSE 使用同一认证（EventSource 自动带同源 Cookie）。见 [security](docs/security.md)。
 
 ### 导出包
 
@@ -368,7 +387,7 @@ zip 包含 `README.txt`、脱敏 `run-summary.json`（去掉 `workspace_path`；
 
 ## 用户与权限模块（User & RBAC）
 
-多用户接入：三角色、三种鉴权方式、会话吊销与审计。实现位于 `src/multijagent/users/`（路由 `routes.py`、数据契约与权限矩阵 `models.py`、口令 `passwords.py`、会话与凭据解析 `session.py`、业务与审计 `service.py`），控制台视图为 `web/static/js/users.js`。
+多用户接入：三角色、三种鉴权方式、会话吊销与审计。实现位于 `src/multijagent/users/`（路由 `routes.py`、数据契约与权限矩阵 `models.py`、口令 `passwords.py`、会话与凭据解析 `session.py`、业务与审计 `service.py`），控制台视图为 `frontend/src/js/users.js`。
 
 ### 角色与能力边界
 
@@ -450,8 +469,10 @@ Multi-JAgent/
 │  ├─ agents/                 # base 工具循环（上下文剪枝/压缩/取消/预算）、七角色提示词
 │  ├─ providers/              # base、OpenAI 兼容（reasoning/max_tokens/Retry-After）、DemoProvider
 │  ├─ tools/                  # ToolBox 白名单、JUnit 测试器、本地部署器
-│  ├─ web/                    # FastAPI 控制台（SSE/认证/ready/导出）+ 无依赖 SPA
+│  ├─ web/                    # FastAPI **API 服务**（SSE/认证/ready/导出）；前后端分离后不再托管页面
 │  └─ demo_scenario/          # 内置示例 brief、文档产物、源码/测试/部署夹具
+├─ frontend/                  # 独立前端控制台（Vite）：index.html、src/、package.json、vite.config.js、scripts/check-syntax.mjs、dist/（构建产物，已忽略）
+├─ deploy/                    # nginx 反向代理配置 frontend.conf + 部署说明 README.md
 ├─ tests/                     # 根项目测试（单元 + 集成 + opt-in 真实网关 smoke）
 ├─ examples/sample-run/       # 离线 Demo 已跑通快照（源码 + 13 产物 + 摘要）
 ├─ docs/                      # 架构、安全、产品成熟度、截图
@@ -478,24 +499,30 @@ exports/<run_id>-delivery.zip       # 可选导出产物（不提交）
 
 ## 9. 测试与验证
 
-### 自动化测试（根项目最终实测：42 个用例，41 passed + 1 skipped）
+### 自动化测试（**前后端分离后实测：130 passed, 1 skipped**）
+
+> 下表为**前后端分离前**的历史统计（42 collected / 41 passed, 1 skipped）。分离后新增 `tests/test_frontend_backend_separation.py`（12 例，覆盖后端纯 API 与前端/nginx 契约）以及 3 条上下文统计/归因回归，全量复跑为 **130 passed, 1 skipped**，`scripts/verify.ps1` exit 0。
 
 ```powershell
 .\scripts\verify.ps1
-# 等价：ruff check src tests → compileall → node --check ×2 → pytest -q
+# 等价：ruff check src tests → compileall → 前端 npm run check + npm run build + dist 断言 → pytest -q
 ```
 
 | 文件 | 数量 | 覆盖 |
 | --- | --- | --- |
 | `tests/test_core_units.py` | 17 | 阶段契约/最小权限、角色提示词、brief、config（含 LLM_* 优先级）、DB 生命周期/恢复、产物版本、工作区越界、Demo 剧本、OpenAI 协议（工具调用/重试/401/坏 JSON）、CLI 解析 |
-| `tests/test_gates_and_web.py` | 6 | 缺省门禁必须失败、frontend 实质、QA 可信报告、devops 不健康必须失败、控制台静态自包含/安全、内置夹具存在；version 2.0 断言 |
+| `tests/test_gates_and_web.py` | 6 | 缺省门禁必须失败、frontend 实质、QA 可信报告、devops 不健康必须失败、API 契约完整（`test_api_contract_is_intact`，原“控制台静态自包含/安全”）、内置夹具存在；version 2.0 断言 |
 | `tests/test_orchestrator_rework.py` | 2（integration） | QA 模拟 UI 契约回归 → 反馈进入 frontend → 重跑通过并部署；预算为 0 失败且无 deployment |
 | `tests/test_service_api_e2e.py` | 1（integration） | 完整 HTTP API demo 运行（46 测试/13 产物/5 冒烟）→ stop → 模拟 DevOps 中断 → API 带 `note` 恢复只重跑 devops → 新实例健康；409/404 等 |
 | `tests/test_v2_features.py` | 15 | 导出（zip/排除敏感）、ready/安全头、取消 API、SSE 重放/终止、访问令牌 Cookie/Bearer/退出、协作取消、worker_pid 归属恢复、旧库迁移、Token 预算硬停、写入轮次剪枝/失败保留/整轮丢弃、占位符/复用参数拒绝、APIRouter 风格门禁、OpenAI max_tokens/reasoning/Retry-After、**部署可选业务探针回归** |
 | `tests/test_live_gateway.py` | 1（live，默认 skip） | 仅 `MULTIJ_LIVE_TEST=1` 时调用配置的真实网关（finish_stage 工具调用，少量 Token）；默认不联网 |
-| **合计** | **42 collected** | **41 passed, 1 skipped, 1 warning in 43.99s**（2026-12-30 本机 Python 3.11.9；`scripts/verify.ps1` exit 0；Node/compileall/ruff 全过） |
+| `tests/test_frontend_backend_separation.py` | 12（分离后新增） | A–E 五组契约：后端只出 API（`GET /`、`/index.html`、`/static/*` → 404）、OpenAPI 全部 path 以 `/api/` 开头、`web/static` 已移除、前端构建产物/manifest/资源引用一致、`deploy/nginx/frontend.conf` 反代与 SSE 不缓冲配置 |
+| **合计（分离前）** | **42 collected** | **41 passed, 1 skipped, 1 warning in 43.99s**（2026-12-30 本机 Python 3.11.9；`scripts/verify.ps1` exit 0；Node/compileall/ruff 全过） |
+| **合计（分离后）** | **131 collected** | **130 passed, 1 skipped**（`scripts/verify.ps1` exit 0；ruff/compileall/前端 `npm run check` + `npm run build` 全过；1 个 skip 为 opt-in 真实网关 smoke） |
 
-### 本次真实验证记录（2026-12-30，Windows / Python 3.11.9 / Node 22）
+### 分离前历史验证记录（2026-12-30，Windows / Python 3.11.9 / Node 22）
+
+> ⚠️ 以下均为**前后端分离前**的历史记录：当时 8787 仍同时托管页面、`browser_smoke.py` 曾接受已删除的 `--app-url` 参数、JS 检查仍是 `node --check`。分离后 **8787 只出 API（`GET /` 为 404）**，页面由 `frontend/`（Vite，4173/5173/8080）提供，`browser_smoke.py` 默认指向 `http://127.0.0.1:4173`。
 
 | 验证 | 结果 |
 | --- | --- |

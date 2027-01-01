@@ -2820,7 +2820,7 @@ a {
   position: absolute;
   inset: 0;
   z-index: 0;
-  background: url('/static/assets/home-backdrop.jpg') center center / cover no-repeat;
+  background: url('./assets/home-backdrop.jpg') center center / cover no-repeat;
   opacity: 0.42;
   pointer-events: none;
 }

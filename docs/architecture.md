@@ -13,7 +13,7 @@ Multi-JAgent 要回答一个问题：**怎样让多个具备不同专长的 Agen
 3. **最小权限工具**：没有通用 shell。每个角色只能调用白名单中的工具、写入白名单目录；测试与部署是平台提供的专用可信工具。
 4. **有界自治**：QA 发现失败可以路由回责任角色并作废下游，但有次数上限；预算耗尽必须明确失败，不能悄悄降级。
 5. **先离线可复现，再接入真实 LLM**：内置 DemoProvider 通过完全相同的 Agent 循环、工具、门禁、pytest 子进程与本地部署执行预置剧本，因此无 Key 也能可靠跑通；OpenAI 兼容 Provider 只需换引擎，不改状态机。
-6. **本地优先与透明**：一个 Python 包、SQLite、文件系统、同源静态前端；无 Redis/消息队列/前端构建链/外部字体。所有状态可查、可恢复、可审计。
+6. **本地优先与透明**：一个 Python 包（纯 API） + 顶层独立的 `frontend/` 前端工程（仅用 Vite 做构建与开发服务器）、SQLite、文件系统；无 Redis/消息队列/外部字体。前后端通过**同源代理**（Vite dev/preview 或 nginx）组合，详见 [docs/frontend-backend-separation.md](frontend-backend-separation.md)。所有状态可查、可恢复、可审计。
 
 非目标：分布式高可用、多租户 SaaS、生产级身份与权限、在沙箱中执行任意模型生成命令、或替代完整 ITIL 平台。
 
@@ -22,7 +22,7 @@ Multi-JAgent 要回答一个问题：**怎样让多个具备不同专长的 Agen
 ```text
                     ┌──────────────────────────────────────────────┐
   Operator ────────▶│  CLI (multijagent run / status / resume …)  │
-                    │  Web Dashboard (FastAPI + vanilla SPA)       │
+                    │  Web Dashboard (frontend/ Vite + FastAPI)    │
                     └──────────────────────┬───────────────────────┘
                                            │ RunService
                                            ▼
@@ -239,7 +239,7 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 
 ## 8. Web 控制台与 API
 
-`web/app.py` 暴露：
+`web/app.py` **只暴露 API**（页面由独立前端工程 `frontend/` 提供，见 [docs/frontend-backend-separation.md](frontend-backend-separation.md)；`GET /`、`GET /index.html`、`GET /static/*` 返回 404）：
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -359,7 +359,7 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 - `Settings.access_token` 读取 `MULTIJ_ACCESS_TOKEN`（默认空）。**为空时不改变原本地体验**；非空时 middleware 对所有 `/api/*` 除 `/api/health`、`/api/ready`、`/api/auth/login`、`/api/auth/status` 外要求：
   - `Authorization: Bearer <token>`（常量时间 `hmac.compare_digest`）或
   - HttpOnly、SameSite=Strict、Path=/、7 天有效的 `multij_access` Cookie。
-  不满足返回 401 JSON；静态 shell (`/`, `/static/*`) 保持可取，以便前端展示登录门。`/api/docs` 在开启保护时也需要登录 Cookie/Bearer；`/openapi.json` 仍为 FastAPI 默认公开（schema 不含数据/密钥）。
+  不满足返回 401 JSON。**后端不再提供任何页面**（`GET /`、`GET /index.html`、`GET /static/*` 一律 404）：登录门由独立前端工程 `frontend/` 在浏览器侧渲染，前端调用 `/api/auth/status` 判断是否需要登录、拿到 401 即显示令牌输入页，登录成功后继续原页面（见 [docs/frontend-backend-separation.md](frontend-backend-separation.md)）。`/api/docs` 在开启保护时也需要登录 Cookie/Bearer；`/openapi.json` 仍为 FastAPI 默认公开（schema 不含数据/密钥）。
 - 新路由：`GET /api/auth/status`（{required, authenticated}）、`POST /api/auth/login` `{token}`（错误 401“访问令牌不正确”，成功设 Cookie）、`POST /api/auth/logout`（清 Cookie；自身受保护）。`AuthRequest.token` 长度 1..1024。注意：共享令牌不是多用户系统，见 security.md。
 - 前端：`api()` 在 401 设置 `error.status`；`refreshMeta`/`refreshRuns` 捕获 401 → `state.authRequired=true`；`renderAuthGate()` 显示登录卡（password input、aria-describedby、role=alert 错误、自动重新加载成功后继续原页面）；系统页显示访问保护状态与退出按钮；`MULTIJ_ACCESS_TOKEN` 不写入前端或 meta。
 - 响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 全局；`/api/*` 默认 `Cache-Control: no-store`（SSE 自行覆盖为 no-cache/no-transform）。`/api/ready` 做 DB 探测并返回 200/503、provider/model/api_key_configured/version。

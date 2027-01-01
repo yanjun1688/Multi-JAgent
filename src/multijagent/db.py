@@ -958,10 +958,10 @@ class Database:
             ).fetchall()
             llm_rows = conn.execute(
                 """
-                SELECT e.run_id, e.data_json, r.model AS run_model, r.department AS run_dept
+                SELECT e.run_id, e.type AS event_type, e.data_json, r.model AS run_model, r.department AS run_dept
                 FROM events e
                 JOIN runs r ON r.id = e.run_id
-                WHERE e.type = 'llm_call'
+                WHERE e.type IN ('llm_call', 'context_compacted')
                 """
             ).fetchall()
             tool_rows = conn.execute(
@@ -989,12 +989,28 @@ class Database:
 
         for lr in llm_rows:
             d = _loads(lr["data_json"], {})
-            pt = int(d.get("prompt_tokens") or 0)
-            ct = int(d.get("cached_tokens") or 0)
-            ot = int(d.get("completion_tokens") or 0)
-            cusd = float(d.get("cost_usd") or 0.0)
-            ccny = float(d.get("cost_cny") or (cusd * 7.25))
-            sav = float(d.get("cached_savings_usd") or 0.0)
+            if lr["event_type"] == "context_compacted":
+                # Compaction summary calls are real, billed LLM calls whose usage is
+                # recorded inside the context_compacted event instead of as an
+                # llm_call step (they must not pollute the context-xray timeline).
+                if d.get("phase") != "summary" or not isinstance(d.get("usage"), dict):
+                    continue
+                usage = d["usage"]
+                pt = int(usage.get("prompt_tokens") or 0)
+                ct = int(usage.get("cached_tokens") or 0)
+                ot = int(usage.get("completion_tokens") or 0)
+                cusd = float(usage.get("cost_usd") or 0.0)
+                ccny = float(usage.get("cost_cny") or (cusd * 7.25))
+                sav = float(usage.get("cached_savings_usd") or 0.0)
+                mname = str(d.get("summary_model") or lr["run_model"] or "unknown")
+            else:
+                pt = int(d.get("prompt_tokens") or 0)
+                ct = int(d.get("cached_tokens") or 0)
+                ot = int(d.get("completion_tokens") or 0)
+                cusd = float(d.get("cost_usd") or 0.0)
+                ccny = float(d.get("cost_cny") or (cusd * 7.25))
+                sav = float(d.get("cached_savings_usd") or 0.0)
+                mname = str(lr["run_model"] or "unknown")
 
             sum_prompt += pt
             sum_cached += ct
@@ -1007,7 +1023,6 @@ class Database:
                 dept_map[dept]["cost_usd"] += cusd
                 dept_map[dept]["cost_cny"] += ccny
 
-            mname = str(lr["run_model"] or "unknown")
             mb = model_map.setdefault(
                 mname,
                 {"model": mname, "calls": 0, "tokens": 0, "prompt_tok": 0, "cached_tok": 0, "cost_usd": 0.0, "cost_cny": 0.0},

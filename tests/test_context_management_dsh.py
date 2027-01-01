@@ -305,3 +305,126 @@ def test_http_context_overflow_is_classified() -> None:
     )
     error = OpenAICompatibleProvider._http_error(response)
     assert isinstance(error, ContextWindowExceeded)
+
+
+def test_usage_analytics_counts_compaction_summary_usage(make_settings) -> None:
+    settings = make_settings()
+    service = RunService(settings)
+    run = service.create_run(TaskBrief(title="摘要调用用量测试", description="验证压缩摘要的 token、费用和缓存统计进入用量账本。"))
+    rid = run["id"]
+    service.db.add_event(
+        rid,
+        "llm_call",
+        "普通调用",
+        data={
+            "prompt_tokens": 1000,
+            "cached_tokens": 400,
+            "completion_tokens": 100,
+            "cost_usd": 0.001,
+            "cost_cny": 0.00725,
+            "cached_savings_usd": 0.00042,
+        },
+    )
+    service.db.add_tokens(rid, 1000, 100)
+    service.db.add_event(
+        rid,
+        "context_compacted",
+        "摘要调用",
+        data={
+            "phase": "summary",
+            "summary_model": run["model"],
+            "usage": {
+                "prompt_tokens": 200,
+                "cached_tokens": 100,
+                "completion_tokens": 50,
+                "cost_usd": 0.0002,
+                "cost_cny": 0.00145,
+                "cached_savings_usd": 0.00001,
+            },
+        },
+    )
+    service.db.add_tokens(rid, 200, 50)
+
+    usage = service.get_usage_analytics()
+    assert usage["total_tokens"] == 1350
+    assert usage["total_cost_usd"] == 0.0012
+    assert usage["total_cost_cny"] == 0.0087
+    assert usage["total_cached_savings_usd"] == round(0.00042 + 0.00001, 4)
+    assert usage["avg_cache_hit_pct"] == 41.7  # 500 cached / 1200 prompt, not just the normal call
+    model_row = next(item for item in usage["by_model"] if item["model"] == run["model"])
+    assert model_row["calls"] == 2
+    assert model_row["tokens"] == 1350
+    assert model_row["avg_cache_hit_pct"] == 41.7
+
+
+def _write_snapshot(service, run_id: str, step: int, messages: list[dict], **overrides) -> None:
+    snap_dir = service.settings.runs_dir / run_id / "runtime" / "llm_calls"
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "step": step,
+        "agent_id": "main-agent",
+        "agent_label": "主 Agent",
+        "model": "deepseek-flash",
+        "system_hash": "sys-a",
+        "tools_hash": "tools-a",
+        "prompt_tokens": 1000,
+        "cached_tokens": 800,
+        "cache_hit_rate": 0.8,
+        "messages": messages,
+        "system_messages": [],
+        "tools": [],
+    }
+    payload.update(overrides)
+    (snap_dir / f"{step}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def test_cache_attribution_handles_appended_system_note_truthfully(make_settings) -> None:
+    service = RunService(make_settings())
+    run = service.create_run(TaskBrief(title="缓存归因文案测试", description="验证追加系统提醒不会被误称为系统提示词未变。"))
+    old_messages = [
+        {"index": 1, "role": "system", "hash": "h1"},
+        {"index": 2, "role": "user", "hash": "u1"},
+    ]
+    _write_snapshot(service, run["id"], 1, old_messages, prompt_tokens=1000, cached_tokens=800, cache_hit_rate=0.8)
+    # Same old prefix, appended tail system reminder. Hit rate dips slightly (0.8 -> 0.7) but the prefix is fully reused.
+    _write_snapshot(
+        service,
+        run["id"],
+        2,
+        [*old_messages, {"index": 3, "role": "system", "hash": "reminder"}],
+        system_hash="sys-b",
+        prompt_tokens=1143,
+        cached_tokens=800,
+        cache_hit_rate=0.7,
+    )
+    snap = service.get_context_snapshot(run["id"], 2)
+    assert snap["prefix_fully_reused"] is True
+    assert snap["attribution"]["kind"] == "cache_hit"
+    assert "系统消息追加" in snap["attribution"]["detail"]
+    assert "系统提示词与工具声明未变" not in snap["attribution"]["detail"]
+
+
+def test_cache_attribution_counts_prefix_change_even_below_old_drop_threshold(make_settings) -> None:
+    service = RunService(make_settings())
+    run = service.create_run(TaskBrief(title="缓存归因前缀测试", description="验证前缀已变时即使命中率降幅不足 15 个百分点也不会被谎报为完全命中。"))
+    _write_snapshot(
+        service,
+        run["id"],
+        1,
+        [{"index": 1, "role": "system", "hash": "h1"}, {"index": 2, "role": "user", "hash": "u1"}],
+        prompt_tokens=1000,
+        cached_tokens=800,
+        cache_hit_rate=0.8,
+    )
+    _write_snapshot(
+        service,
+        run["id"],
+        2,
+        [{"index": 1, "role": "system", "hash": "h1"}, {"index": 2, "role": "user", "hash": "u-CHANGED"}],
+        prompt_tokens=1000,
+        cached_tokens=700,
+        cache_hit_rate=0.7,
+    )
+    snap = service.get_context_snapshot(run["id"], 2)
+    assert snap["prefix_fully_reused"] is False
+    assert snap["attribution"]["kind"] == "cache_break"

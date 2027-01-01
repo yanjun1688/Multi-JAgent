@@ -45,15 +45,6 @@ multijagent = "multijagent.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools.package-data]
-multijagent = [
-  "web/static/*.html",
-  "web/static/*.css",
-  "web/static/*.js",
-  "web/static/js/*.js",
-  "web/static/assets/*",
-]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
@@ -64,7 +55,6 @@ markers = [
 
 [tool.coverage.run]
 source = ["multijagent"]
-omit = ["*/web/static/*"]
 
 [tool.ruff]
 line-length = 120

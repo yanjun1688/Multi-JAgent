@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -193,11 +194,13 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
     app = create_app(settings)
     display_host = "127.0.0.1" if settings.host in {"0.0.0.0", "::"} else settings.host
     url = f"http://{display_host}:{settings.port}"
-    print(f"Multi-JAgent dashboard → {url}")
+    frontend_url = os.getenv("MULTIJ_FRONTEND_URL", "http://127.0.0.1:4173").strip() or "http://127.0.0.1:4173"
+    print(f"Multi-JAgent API → {url}")
+    print(f"Frontend console → {frontend_url}（请单独启动 frontend/，此进程只提供 API）")
     print(f"Provider: {settings.public_dict()['provider']} · {settings.public_dict()['model']}")
     print("按 Ctrl+C 停止控制台。")
     if args.open:
-        webbrowser.open(url)
+        webbrowser.open(frontend_url)
     import uvicorn
 
     uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", access_log=False)
@@ -498,7 +501,11 @@ def build_parser() -> argparse.ArgumentParser:
     dash_parser = sub.add_parser("dashboard", help="启动 Web 控制台")
     dash_parser.add_argument("--host", default=None, help="监听地址（默认 127.0.0.1）")
     dash_parser.add_argument("--port", type=int, default=None, help="监听端口（默认 8787）")
-    dash_parser.add_argument("--open", action="store_true", help="启动后打开浏览器")
+    dash_parser.add_argument(
+        "--open",
+        action="store_true",
+        help="启动后打开前端控制台（MULTIJ_FRONTEND_URL，默认 http://127.0.0.1:4173）",
+    )
     dash_parser.set_defaults(func=_cmd_dashboard)
 
     status_parser = sub.add_parser("status", help="查看运行历史或单次运行")

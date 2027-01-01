@@ -72,3 +72,21 @@
 ## 6. 验证
 
 `tests/test_context_management_dsh.py` 覆盖：阈值/保留数学、图片 base64 不计文本 token、usage 锚点增量、head+tail 修剪、平衡切点、工具修剪后不调用摘要、摘要替换与归档、溢出后摘要重试、HTTP 上下文溢出分类。运行全量测试与 `ruff` 见交付记录。
+
+## 7. 真实任务实测（2027-01-01）
+
+试验对象是同一趟真实运行 `run-20270101-074018-6aa0ee`（让 Multi-JAgent 自己把 `web/static` 拆成独立 Vite 前端）。主任务在默认配置 W=524288、O=131072、headroom=65536 下完成首轮时，136 次 `llm_call` 的最大单次 prompt 为 86,319 tokens，低于阈值 327,680，所以没有触发压缩（符合预期）。
+
+随后在同一 run 上用两次 follow-up 收尾；为了在可接受成本内实测压缩，后端临时用 W=160000、O=131072、headroom=2000（阈值 26,928，逐字保留尾部 4,628 tokens）重启，再发 follow-up。真实触发：
+
+- 3 次 `tool_prune`：共修剪 7 条超大工具结果（75,347→69,570、32,104→27,395、30,844→27,835 tokens）。
+- 5 次 `summary`：77/11/15/31/29 条旧消息被替换为 checkpoint，估算压力分别从 69,570→13,014、27,395→18,110、27,835→18,855、30,594→18,519、28,221→17,129。全部 `context_compactions/*.json` 归档共 8 个。
+- 5 次摘要调用合计 prompt 174,615、completion 24,840、cached 104,320，成本 $0.018257；摘要后普通调用的 prompt 实际回落到约 14k–18k，5 次 `cache_break` 与 5 次摘要一一对应。
+- 整个 run 184 次普通 `llm_call` + 5 次摘要调用：normal prompt 4,599,287、summary prompt 174,615 → run 的 `input_tokens` 4,773,902；输出 144,848+24,840=169,688；加权缓存命中 (4,367,872 cached / 4,773,902 prompt)=91.5%。开销合计 $0.1655、缓存节省 $0.5504。
+
+实测暴露并修复的统计问题：
+
+1. 摘要调用只写入 `context_compacted.data.usage`、没有进入 `llm_call` 事件；修复前 `/api/analytics/usage` 的 `total_tokens` 已含摘要（来自 runs 累计）但 `by_model.tokens` 不含，成本/缓存节省/平均命中率也漏掉摘要。`db.get_usage_analytics()` 现在同时归集 `phase=summary` 的 usage（`summary_model` 也写入新事件）；修复后 calls=189、tokens=4,943,590、cost=$0.1655、cached_savings=$0.5504、avg_cache_hit=91.5%，与 `llm_call + summary usage` 逐项对上。前端 `inspector.js` 的费用也加回摘要调用，并把上下文百分比里的硬编码 128k 改为 `meta.provider.context_window_tokens`。
+2. 缓存归因文案把“追加系统提醒”也说成“系统提示词未变”，并把压缩导致 system 集合变化误归因为“系统提示词引起前缀失效”。现在先按“旧消息前缀是否完全复用 / 工具 hash 是否变化”归因：旧前缀完整复用+命中轻微稀释→`cache_hit`（注明追加的系统提醒）；前缀被摘要/裁剪替换→`cache_break`，原因指向压缩。修后用 184 个快照复核：cold_start 8、cache_hit 167、large_append 4、cache_break 5，`cache_hit` 中没有前缀不完整的假命中。
+
+**精度边界（真实观测）**：usage 锚点丢失的进程重启后首次测压只能用启发式（实测 pre-anchor 估 75,347 vs 真实上一轮 86,319）；摘要后估算与下一轮真实 prompt 误差 −18.8%～+14.3%；48 次后续主 Agent 调用中有 3 次实际 prompt 略高于逻辑阈值（最大 30,335 vs 26,928），随即在后续轮次压回。也就是说阈值是“提前压缩的软目标”，不是硬门；真实请求 token 仍以网关 usage 和模型真实窗口为准。本次没有触发 `ContextWindowExceeded` 的供应商溢出路径（测试覆盖在 fake provider 用例中）。

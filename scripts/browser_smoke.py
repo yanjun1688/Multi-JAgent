@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Real-browser smoke test for Multi-JAgent")
-    parser.add_argument("--dashboard-url", default="http://127.0.0.1:8787")
+    parser.add_argument(
+        "--dashboard-url",
+        default=os.getenv("MULTIJ_FRONTEND_URL", "http://127.0.0.1:4173"),
+        help="前端控制台地址（默认 MULTIJ_FRONTEND_URL 或 http://127.0.0.1:4173；8787 只提供 API）",
+    )
     parser.add_argument("--channel", default="chrome")
     parser.add_argument("--shots-dir", default="")
     parser.add_argument("--timeout", type=float, default=20.0)

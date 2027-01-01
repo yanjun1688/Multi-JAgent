@@ -6,17 +6,21 @@ Multi-JAgent 是一个支持动态 SubAgent 编排、多轮协同、本地工作
 
 ```
 +-------------------------------------------------------------------------+
-|  Frontend (src/multijagent/web/static/)                                 |
-|   - index.html          入口页与主题初始化                              |
-|   - js/constants.js     全局常量、SVG 图标、脱敏/格式化工具             |
-|   - js/inspector.js     右侧「执行轨迹」面板、Diff、缓存趋势图表        |
-|   - js/views_workspace.js  账单/评测/记忆/项目规则/MCP/运行安全视图     |
-|   - app.js              主壳层、会话切换 LRU、SSE 流式渲染、事件分发    |
+|  Frontend (frontend/ · Vite 独立工程，独立构建，独立部署)               |
+|   - index.html          应用壳（#app 挂载点、主题预置、inline favicon） |
+|   - src/main.js         唯一入口，按序副作用导入 5 个模块               |
+|   - src/app.js          主壳层、路由、状态、SSE 流式渲染、事件分发      |
+|   - src/styles.css      全部样式（主题变量、响应式、无障碍）            |
+|   - src/js/{constants,inspector,views_workspace,users}.js  各功能模块   |
+|   - src/assets/*        背景图等静态资源（构建后带内容 hash）           |
+|   - vite.config.js      dev 5173 / preview 4173，/api 同源代理 → 8787   |
 +------------------------------------+------------------------------------+
                                      | REST + Server-Sent Events (SSE)
+                                     | （同源代理：Vite dev/preview 或 nginx）
 +------------------------------------v------------------------------------+
 |  API & Service Layer (src/multijagent/web/app.py, service.py)           |
 |   - FastAPI 控制面路由（会话、文件、MCP、记忆、项目规则、评测、账单）   |
+|   - 纯 API：不再托管静态资源（GET / 、GET /static/* 返回 404）          |
 |   - RunService 业务编排、项目发现、后台任务生命周期管理                 |
 +------------------------------------+------------------------------------+
                                      |
@@ -67,7 +71,7 @@ Multi-JAgent 是一个支持动态 SubAgent 编排、多轮协同、本地工作
 | `session.py` | 会话创建/校验/吊销，`resolve_credential`（凭据 → `Principal`） |
 | `service.py` | 业务编排：注册/登录/锁定、用户 CRUD、改密、API Key 轮换、会话与审计查询 |
 | `routes.py` | FastAPI 路由注册：`/api/users/*` 自助 + `/api/admin/users/*` 管理，路由级权限校验 |
-| `web/static/js/users.js` | 控制台「用户权限」视图（侧栏 `data-nav="users"`） |
+| `frontend/src/js/users.js` | 控制台「用户权限」视图（侧栏 `data-nav="users"`）；前端已独立为顶层 `frontend/` Vite 工程，后端只提供 `/api/*`（见 [docs/frontend-backend-separation.md](docs/frontend-backend-separation.md)） |
 
 ### 3.2 请求鉴权链路
 
