@@ -295,10 +295,14 @@ def test_run_loop_recovers_from_context_window_overflow(make_settings, tmp_path:
     assert provider.summary_calls == 1
     assert any(e[0] == "context_compacted" and e[3].get("reason") == "overflow" for e in events)
     llm_event = next(e for e in events if e[0] == "llm_call")
+    assert llm_event[3]["turn_index"] == 1
+    assert llm_event[3]["step_in_turn"] == 1
     assert llm_event[3]["context_window_tokens"] == 8000
     assert llm_event[3]["context_threshold_tokens"] == 6000
     assert llm_event[3]["context_retain_tokens"] == 1120
     snapshot = json.loads((runtime._snapshot_dir / "1.json").read_text(encoding="utf-8"))
+    assert snapshot["turn_index"] == 1
+    assert snapshot["step_in_turn"] == 1
     assert snapshot["context_window_tokens"] == 8000
     assert snapshot["context_threshold_tokens"] == 6000
     assert messages[-1]["content"] == "recovered answer"
@@ -311,6 +315,48 @@ def test_http_context_overflow_is_classified() -> None:
     )
     error = OpenAICompatibleProvider._http_error(response)
     assert isinstance(error, ContextWindowExceeded)
+
+
+def test_run_loop_increments_turn_index_across_invocations(make_settings, tmp_path: Path) -> None:
+    class _PlainProvider(LLMProvider):
+        def __init__(self) -> None:
+            self.n = 0
+
+        def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
+            self.n += 1
+            return LLMResponse(content=f"answer {self.n}", usage={"prompt_tokens": 100, "completion_tokens": 10})
+
+    runtime, events, _service, _run = _make_runtime(make_settings(), tmp_path)
+    executor = SimpleNamespace(schemas=lambda: [], files_changed=[], artifacts_written=[])
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "first task"}]
+    provider = _PlainProvider()
+    runtime.run_loop(
+        agent_id="main-agent",
+        agent_label="主 Agent",
+        messages=messages,
+        executor=executor,
+        provider=provider,
+        max_turns=4,
+        is_subagent=False,
+    )
+    first = [e[3] for e in events if e[0] == "llm_call"][-1]
+    assert (first["turn_index"], first["step_in_turn"]) == (1, 1)
+
+    # A follow-up is a new outer turn: the counter increments, its step counter resets.
+    messages.append({"role": "user", "content": "follow-up task"})
+    runtime.run_loop(
+        agent_id="main-agent",
+        agent_label="主 Agent",
+        messages=messages,
+        executor=executor,
+        provider=provider,
+        max_turns=4,
+        is_subagent=False,
+    )
+    second = [e[3] for e in events if e[0] == "llm_call"][-1]
+    assert (second["turn_index"], second["step_in_turn"]) == (2, 1)
+    assert second["turn"] == 1  # legacy alias for step_in_turn
+    assert "第 2 轮 · 第 1 步模型调用" in [e[1] for e in events if e[0] == "llm_call"][-1]
 
 
 def test_usage_analytics_counts_compaction_summary_usage(make_settings) -> None:

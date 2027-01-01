@@ -307,6 +307,46 @@ class SubAgentRuntime:
             self._llm_seq += 1
             return self._llm_seq
 
+    def _next_turn_index(self, agent_id: str) -> int:
+        """Return the 1-based outer-turn index for this agent's next run_loop() invocation.
+
+        A turn is one user/follow-up/resume invocation; each turn can contain many
+        model-call steps. We derive the counter from the agent's newest persisted
+        snapshot so follow-ups and send_subagent_message work across process restarts.
+        """
+        snapshots: list[tuple[int, Path]] = []
+        for path in self._snapshot_dir.glob("*.json"):
+            if path.stem.isdigit():
+                snapshots.append((int(path.stem), path))
+        for _step, path in sorted(snapshots, reverse=True):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if data.get("agent_id") != agent_id:
+                continue
+            turn_index = int(data.get("turn_index") or 0)
+            if turn_index > 0:
+                return turn_index + 1
+            # Legacy snapshot without turn_index: count resets in its old `turn`
+            # sequence (which was actually the step-in-turn counter).
+            legacy: list[tuple[int, int]] = []
+            for other_step, other in snapshots:
+                try:
+                    other_data = json.loads(other.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if other_data.get("agent_id") == agent_id and other_step <= _step:
+                    legacy.append((other_step, int(other_data.get("turn") or 0)))
+            blocks = 1
+            previous = 0
+            for _s, value in sorted(legacy):
+                if value <= previous:
+                    blocks += 1
+                previous = value
+            return blocks + 1
+        return 1
+
     def _write_context_snapshot(
         self,
         *,
@@ -314,6 +354,7 @@ class SubAgentRuntime:
         agent_id: str,
         agent_label: str,
         turn: int,
+        turn_index: int,
         model: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
@@ -369,6 +410,8 @@ class SubAgentRuntime:
                 "agent_id": agent_id,
                 "agent_label": agent_label,
                 "turn": turn,
+                "turn_index": turn_index,
+                "step_in_turn": turn,
                 "model": model,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
@@ -1282,28 +1325,32 @@ class SubAgentRuntime:
     ) -> tuple[dict[str, Any], int]:
         tools = executor.schemas()
         nudged_pending = False
-        nudged_final_turn = False
+        nudged_final_step = False
         recent_signatures: list[str] = []
         consecutive_failed_turns = 0
         consecutive_harness_blocks = 0
         tool_fail_streaks: dict[str, int] = {}
         nudged_streak_tools: set[str] = set()
-        turns_done = 0
+        turn_index = self._next_turn_index(agent_id)
+        steps_done = 0
 
-        for _turn in range(max_turns):
+        for _step_index in range(max_turns):
             if self._is_run_cancelled():
                 raise RunCancelled("用户已请求取消运行")
             if cancel_event is not None and cancel_event.is_set():
                 raise SubAgentCancelled("子代理已取消")
             self._check_budget()
 
-            if _turn == max_turns - 1 and max_turns >= 3 and not nudged_final_turn:
-                nudged_final_turn = True
+            if _step_index == max_turns - 1 and max_turns >= 3 and not nudged_final_step:
+                nudged_final_step = True
                 end_tool = "reply_to_parent" if is_subagent else "finish_task"
                 messages.append(
                     {
                         "role": "system",
-                        "content": f"【轮次提醒】这是最后一轮工具调用预算，请立即调用 `{end_tool}` 汇总当前已完成的成果并结束。",
+                        "content": (
+                            "【步数提醒】这是本轮（turn）的最后一步（step）工具调用预算，"
+                            f"请立即调用 `{end_tool}` 汇总当前已完成的成果并结束。"
+                        ),
                     }
                 )
 
@@ -1360,7 +1407,7 @@ class SubAgentRuntime:
                     if not changed:
                         raise
             duration_ms = max(1, round((time.perf_counter() - t0) * 1000))
-            turns_done += 1
+            steps_done += 1
             if self._is_run_cancelled():
                 raise RunCancelled("用户已请求取消运行")
             if cancel_event is not None and cancel_event.is_set():
@@ -1392,7 +1439,8 @@ class SubAgentRuntime:
                 step=step_seq,
                 agent_id=agent_id,
                 agent_label=agent_label,
-                turn=turns_done,
+                turn=steps_done,
+                turn_index=turn_index,
                 model=model_name,
                 messages=messages,
                 tools=tools,
@@ -1405,7 +1453,7 @@ class SubAgentRuntime:
             )
             self._emit_raw(
                 "llm_call",
-                f"{agent_label} 第 {turns_done} 轮模型调用（命中率 {hit_rate * 100:.1f}%）",
+                f"{agent_label} 第 {turn_index} 轮 · 第 {steps_done} 步模型调用（命中率 {hit_rate * 100:.1f}%）",
                 agent_id,
                 {
                     "step": step_seq,
@@ -1425,7 +1473,9 @@ class SubAgentRuntime:
                     "cost_cny": cost_info["cost_cny"],
                     "cached_savings_usd": cost_info["cached_savings_usd"],
                     "is_subagent": is_subagent,
-                    "turn": turns_done,
+                    "turn": steps_done,
+                    "turn_index": turn_index,
+                    "step_in_turn": steps_done,
                     "agent_label": agent_label,
                 },
             )
@@ -1451,17 +1501,17 @@ class SubAgentRuntime:
                         "reply": plain or "子代理未返回有效内容。",
                         "files_changed": list(executor.files_changed),
                         "artifacts": list(executor.artifacts_written),
-                    }, turns_done
+                    }, steps_done
                 return {
                     "kind": "finish_task",
                     "summary": (plain.splitlines()[0][:200] if plain else "任务已完成"),
                     "final_response": plain or "任务已完成。",
                     "deliverables": list(dict.fromkeys([*executor.files_changed, *executor.artifacts_written])),
-                }, turns_done
+                }, steps_done
 
             messages.append(_assistant_message(response))
 
-            # Execute multiple spawn/send tool calls concurrently when emitted in one turn.
+                    # Execute multiple spawn/send tool calls concurrently when emitted in one step.
             parallel_indices = [
                 idx
                 for idx, call in enumerate(response.tool_calls)
@@ -1539,18 +1589,18 @@ class SubAgentRuntime:
                             "reply": msg,
                             "files_changed": list(executor.files_changed),
                             "artifacts": list(executor.artifacts_written),
-                        }, turns_done
+                        }, steps_done
                     return {
                         "kind": "finish_task",
                         "summary": msg,
                         "final_response": msg,
                         "deliverables": list(dict.fromkeys([*executor.files_changed, *executor.artifacts_written])),
-                    }, turns_done
+                    }, steps_done
 
             if is_subagent:
                 self.db.update_subagent_progress(
                     agent_id,
-                    turns=turns_done,
+                    turns=steps_done,
                     files_changed=executor.files_changed,
                     artifacts=executor.artifacts_written,
                     messages=messages,
@@ -1561,7 +1611,7 @@ class SubAgentRuntime:
             if terminal_result is not None:
                 if not is_subagent and terminal_result.get("kind") == "finish_task" and self.has_pending_background():
                     self.wait(subagent_ids=None, timeout_seconds=120.0)
-                return terminal_result, turns_done
+                return terminal_result, steps_done
 
             if turn_total_calls > 0 and turn_failed_calls == turn_total_calls:
                 consecutive_failed_turns += 1
@@ -1572,7 +1622,7 @@ class SubAgentRuntime:
                 err_summary = "；".join(last_errors[-3:]) or "连续工具调用失败"
                 self._emit_raw(
                     "circuit_breaker",
-                    f"{agent_label} 连续 {consecutive_failed_turns} 轮工具调用全部失败，已触发熔断保护",
+                    f"{agent_label} 连续 {consecutive_failed_turns} 步工具调用全部失败，已触发熔断保护",
                     agent_id,
                     {"consecutive_failed_turns": consecutive_failed_turns, "last_errors": last_errors[-3:]},
                 )
@@ -1580,22 +1630,22 @@ class SubAgentRuntime:
                     return {
                         "kind": "reply_to_parent",
                         "status": "failed",
-                        "summary": f"连续 {consecutive_failed_turns} 轮工具失败触发熔断：{err_summary[:180]}",
-                        "reply": f"因连续 {consecutive_failed_turns} 轮工具调用全部失败，已自动熔断停止重试。最近错误：{err_summary}",
+                            "summary": f"连续 {consecutive_failed_turns} 步工具失败触发熔断：{err_summary[:180]}",
+                            "reply": f"因连续 {consecutive_failed_turns} 步工具调用全部失败，已自动熔断停止重试。最近错误：{err_summary}",
                         "files_changed": list(executor.files_changed),
                         "artifacts": list(executor.artifacts_written),
-                    }, turns_done
+                    }, steps_done
                 return {
                     "kind": "finish_task",
-                    "summary": f"连续 {consecutive_failed_turns} 轮工具失败触发熔断",
+                            "summary": f"连续 {consecutive_failed_turns} 步工具失败触发熔断",
                     "final_response": (
-                        f"任务在连续 {consecutive_failed_turns} 轮工具调用全部失败后已自动触发熔断保护，避免无效空转。\n\n"
+                                f"任务在连续 {consecutive_failed_turns} 步工具调用全部失败后已自动触发熔断保护，避免无效空转。\n\n"
                         f"**当前工作区**：`{self.workspace.root}`（权限：`{self.permission_mode}`）\n"
                         f"**最近错误**：{err_summary}\n\n"
                         "请检查目标工作区路径、权限模式或命令语法后重试。"
                     ),
                     "deliverables": list(dict.fromkeys([*executor.files_changed, *executor.artifacts_written])),
-                }, turns_done
+                }, steps_done
 
             failing_streak_tool = next(
                 (t for t, cnt in tool_fail_streaks.items() if cnt >= 3 and t not in nudged_streak_tools),
@@ -1642,17 +1692,17 @@ class SubAgentRuntime:
             return {
                 "kind": "reply_to_parent",
                 "status": "completed",
-                "summary": f"达到最大轮次（{max_turns}），返回当前进展",
-                "reply": f"子代理达到最大轮次（{max_turns}）。已修改文件: {executor.files_changed}；已写入产物: {executor.artifacts_written}。",
+                "summary": f"达到本轮最大步数（{max_turns}），返回当前进展",
+                "reply": f"子代理达到本轮最大步数（{max_turns}）。已修改文件: {executor.files_changed}；已写入产物: {executor.artifacts_written}。",
                 "files_changed": list(executor.files_changed),
                 "artifacts": list(executor.artifacts_written),
-            }, turns_done
+            }, steps_done
         return {
             "kind": "finish_task",
-            "summary": f"主 Agent 达到最大轮次（{max_turns}）",
-            "final_response": f"主 Agent 达到最大轮次（{max_turns}）。已完成部分工作，请查看子代理记录与工作区文件。",
+            "summary": f"主 Agent 达到本轮最大步数（{max_turns}）",
+            "final_response": f"主 Agent 达到本轮最大步数（{max_turns}）。已完成部分工作，请查看子代理记录与工作区文件。",
             "deliverables": list(dict.fromkeys([*executor.files_changed, *executor.artifacts_written])),
-        }, turns_done
+        }, steps_done
 
 
 class SubAgentOrchestrator:

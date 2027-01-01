@@ -652,6 +652,8 @@ class RunService:
                     "agent_id": ev.get("agent") or "main-agent",
                     "agent_label": d.get("agent_label") or ev.get("agent") or "main-agent",
                     "turn": d.get("turn") or step,
+                    "turn_index": d.get("turn_index") or 1,
+                    "step_in_turn": d.get("step_in_turn") or d.get("turn") or step,
                     "model": run.get("model"),
                     "prompt_tokens": d.get("prompt_tokens") or 0,
                     "completion_tokens": d.get("completion_tokens") or 0,

@@ -34,6 +34,8 @@
         const compTok = Number(d.completion_tokens) || 0;
         const cachedTok = Number(d.cached_tokens) || 0;
         const ctxWindow = Math.max(1, Number(d.context_window_tokens) || contextWindow);
+        const turnIndex = Math.max(1, Number(d.turn_index) || 1);
+        const stepInTurn = Math.max(1, Number(d.step_in_turn ?? d.turn) || 1);
         const hitPct = promptTok > 0 ? Math.min(100, Math.max(0, (cachedTok / promptTok) * 100)) : 0;
         const ctxPct = Math.min(100, Math.max(0, (promptTok / ctxWindow) * 100));
         const buckets = d.buckets || { system: 1, user: 1, history: 1, tools: 1 };
@@ -42,7 +44,8 @@
           idx: idx + 1,
           label: `C${idx + 1}`,
           step: Number(d.step) || null,
-          turn: Number(d.turn) || 0,
+          turnIndex,
+          stepInTurn,
           agentId: ev.agent || (d.is_subagent ? 'subagent' : 'main-agent'),
           agent: d.agent_label || ev.agent || 'agent',
           promptTok,
@@ -113,7 +116,7 @@
 
     const mainPoints = allPoints.filter((p) => !p.isSubagent);
     const activePoints = (state.chartScope === 'main' && mainPoints.length > 0) ? mainPoints : allPoints;
-    const points = activePoints.map((p, idx) => ({ ...p, label: `C${idx + 1}` }));
+    const points = activePoints.map((p) => ({ ...p, label: `T${p.turnIndex}·S${p.stepInTurn}` }));
 
     const sumPromptAll = allPoints.reduce((s, p) => s + p.promptTok, 0);
     const sumCachedAll = allPoints.reduce((s, p) => s + p.cachedTok, 0);
@@ -124,7 +127,7 @@
     const sumPromptScope = points.reduce((s, p) => s + p.promptTok, 0);
     const sumCachedScope = points.reduce((s, p) => s + p.cachedTok, 0);
     const cacheHitPct = sumPromptScope > 0 ? (sumCachedScope / sumPromptScope) * 100 : 0;
-    const warmPoints = points.filter((p) => p.turn > 1);
+    const warmPoints = points.filter((p) => p.stepInTurn > 1);
     const sumPromptWarm = warmPoints.reduce((s, p) => s + p.promptTok, 0);
     const sumCachedWarm = warmPoints.reduce((s, p) => s + p.cachedTok, 0);
     const warmCacheHitPct = sumPromptWarm > 0 ? (sumCachedWarm / sumPromptWarm) * 100 : cacheHitPct;
@@ -133,7 +136,7 @@
     const avgTps = totalDurMs >= 50 ? (sumCompAll / (totalDurMs / 1000)) : 0;
 
     // Count sharp provider cache-hit regressions within the same agentId.
-    // A follow-up restarts `turn` at 1 but keeps the same agent/session lineage,
+    // A follow-up restarts `step_in_turn` at 1 but keeps the same agent/session lineage,
     // so it must not be treated as a cold start.
     let cacheBreaks = 0;
     const lastByAgent = {};
@@ -361,7 +364,7 @@
           </div>
           <div class="tix-card stat-mini">
             <span class="stat-mini-label">02 耗时与负载</span>
-            <span class="stat-mini-val tix-mono">${metrics.totalDurMs ? `${(metrics.totalDurMs / 1000).toFixed(1)}s` : (heaviestSub ? `${heaviestSub.turns || 0} 轮` : '0s')}</span>
+        <span class="stat-mini-val tix-mono">${metrics.totalDurMs ? `${(metrics.totalDurMs / 1000).toFixed(1)}s` : (heaviestSub ? `${heaviestSub.turns || 0} 步` : '0s')}</span>
             <span class="stat-mini-sub">${heaviestSub ? `峰值成员: ${escapeHtml(heaviestSub.role)}` : `${metrics.points.length} 次模型调用`}</span>
           </div>
         </div>
@@ -409,7 +412,7 @@
               <header class="subagent-card-head">
                 <div>
                   <h3>${escapeHtml(sa.role)}</h3>
-                  <div class="subagent-meta">${escapeHtml(sa.agent_type)} · ${sa.turns || 0} 轮 · ${formatCompactTokens(tok)}</div>
+        <div class="subagent-meta">${escapeHtml(sa.agent_type)} · ${sa.turns || 0} 步 · ${formatCompactTokens(tok)}</div>
                 </div>
                 <span class="status-tag"><span class="status-dot dot-${escapeHtml(sa.status)}"></span><span>${escapeHtml(STATUS_LABEL[sa.status] || sa.status)}</span></span>
               </header>

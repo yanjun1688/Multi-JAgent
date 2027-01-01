@@ -470,15 +470,15 @@ class _LoopAndNudgeProvider(LLMProvider):
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
         for msg in messages:
-            if msg.get("role") == "system" and ("连续 3 次" in str(msg.get("content")) or "最后一轮" in str(msg.get("content"))):
+            if msg.get("role") == "system" and ("连续 3 次" in str(msg.get("content")) or "最后一步" in str(msg.get("content"))):
                 self.seen_system_hints.append(str(msg["content"]))
-        if any("最后一轮" in str(m.get("content")) for m in messages if m.get("role") == "system"):
+        if any("最后一步" in str(m.get("content")) for m in messages if m.get("role") == "system"):
             return LLMResponse(
                 tool_calls=[
                     ToolCall(
                         id="final_nudge",
                         name="finish_task",
-                        arguments={"summary": "已收敛", "final_response": "在最后一轮成功收敛。"},
+                        arguments={"summary": "已收敛", "final_response": "在最后一步成功收敛。"},
                     )
                 ]
             )
@@ -499,7 +499,7 @@ def test_loop_detection_and_final_turn_nudge(make_settings) -> None:
     final = orch.run(run["id"])
     assert final["status"] == "completed"
     assert any("连续 3 次" in h for h in provider.seen_system_hints)
-    assert any("最后一轮" in h for h in provider.seen_system_hints)
+    assert any("最后一步" in h for h in provider.seen_system_hints)
 
 
 def test_permission_modes_read_only_workspace_write_and_full_access(tmp_path, settings) -> None:

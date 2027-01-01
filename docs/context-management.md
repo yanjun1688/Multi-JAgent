@@ -92,3 +92,14 @@
 **精度边界（真实观测）**：usage 锚点丢失的进程重启后首次测压只能用启发式（实测 pre-anchor 估 75,347 vs 真实上一轮 86,319）；摘要后估算与下一轮真实 prompt 误差 −18.8%～+14.3%；48 次后续主 Agent 调用中有 3 次实际 prompt 略高于逻辑阈值（最大 30,335 vs 26,928），随即在后续轮次压回。也就是说阈值是“提前压缩的软目标”，不是硬门；真实请求 token 仍以网关 usage 和模型真实窗口为准。本次没有触发 `ContextWindowExceeded` 的供应商溢出路径（测试覆盖在 fake provider 用例中）。
 
 **图表修正**：同一条 run 的 follow-up 期间我们临时改过 W（160k），完成后又恢复 524k。旧图表用“当前全局 W”回算历史所有点，导致前置 86k 的 16.5% 后面紧跟压缩后的 3% 左右、后续小峰看起来异常低。现在 `llm_call` 事件和 llm_calls 快照都记录当次调用的 `context_window_tokens` / `context_threshold_tokens` / `context_retain_tokens`，前端按每个点自己的窗口计算 `ctxPct`；本条实测 run 的旧事件/快照也按当时的 1–136=524288、137–184=160000 回填。另有前端 `cacheBreaks` 的旧公式把 follow-up 的 `turn=1` 当冷启动忽略，少算一次；现在同 agent 连续缓存命中大降即计数，界面从“×4”变为与后端 5 个 `cache_break` 一致的“×5”，Context 峰值也变为按当时窗口的 19.0%。
+
+## 8. Turn / Step 术语对齐（2027-01-01）
+
+Multi 旧名里的 `max_turns` / `turns_done` / `llm_call.data.turn` 实际都是“模型调用 + 工具执行”的循环计数，对应 DSH 的 **step**；DSH 的 **turn** 是一次外层用户任务/follow-up。现在明确拆开：
+
+- `llm_call.data.turn_index`：当前 agent 的第几次外层 turn（1 开始）；同一 run 的初始任务、follow-up、resume 或 `send_subagent_message` 会开启新 turn。`run_loop` 从该 agent 最新持久快照的 `turn_index` 推下一个值，进程重启不丢。
+- `llm_call.data.step_in_turn`：本 turn 内的第几次模型调用（1 开始）；当前实现每个 turn 的上限仍是 `main_agent_max_turns=24` / subagent 默认 16，语义是“每 turn 最大 step 数”。
+- `llm_call.data.step`：保留为跨主/子代理的全局快照/调用序号（并非 turn 内 step 数）。
+- 旧 `llm_call.data.turn` 保留为 `step_in_turn` 的兼容别名，不再作为主展示语义。
+- 前端图表点标签改为 `T{turn}·S{step}`（例如 `T2·S24`）；`warmCacheHit` 用 `step_in_turn > 1`；子代理统计从“16 轮”改为“16 步”；上下文透视顶部显示 `Turn X · Step Y · 快照 #N` 和该步的窗口/阈值。
+- 本条真实 run 已回填：主 Agent `turn 1/2/3` 各 24 步（共 72 次普通调用）；7 个子代理均为 `turn 1` 各 16 步；事件文字从“第 24 轮模型调用”改为“第 3 轮 · 第 24 步模型调用”，最后一次上限提示也改为“达到本轮最大步数（24）”。

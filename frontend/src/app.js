@@ -940,6 +940,11 @@
       const d = state.xray.data;
       const curStep = d?.step || state.xray.step || 1;
       const totSteps = d?.total_steps || state.xray.totalSteps || 1;
+      const turnIndex = Number(d?.turn_index) || 1;
+      const stepInTurn = Number(d?.step_in_turn ?? d?.turn) || curStep;
+      const ctxLimit = d?.context_window_tokens
+        ? ` · 窗口 ${formatNumber(d.context_window_tokens)} tok · 阈值 ${formatNumber(d.context_threshold_tokens || 0)} tok`
+        : '';
       const prevPct = d?.prev_hit_rate != null ? `${(d.prev_hit_rate * 100).toFixed(1)}%` : null;
       const curPct = d ? `${((d.cache_hit_rate || 0) * 100).toFixed(1)}%` : '--';
       const msgs = d?.messages || [];
@@ -1049,9 +1054,9 @@
               <div>
                 <div style="display:flex;align-items:center;gap:8px;">
                   <h2 id="xray-title" style="margin:0;">模型上下文透视</h2>
-                  <span class="xray-pill tix-mono">第 ${curStep} 步调用</span>
+                  <span class="xray-pill tix-mono">Turn ${turnIndex} · Step ${stepInTurn} · 快照 #${curStep}</span>
                 </div>
-                <div class="xray-head-meta">${d ? `${escapeHtml(d.agent_label || d.agent_id)} · ${escapeHtml(d.model)} · 输入 ${formatNumber(d.prompt_tokens)} tok · 上限输出 ${formatNumber(d.max_output_tokens)} tok · ${formatBytes(d.total_bytes)}` : '加载中…'}</div>
+                <div class="xray-head-meta">${d ? `${escapeHtml(d.agent_label || d.agent_id)} · ${escapeHtml(d.model)} · 输入 ${formatNumber(d.prompt_tokens)} tok${ctxLimit} · 上限输出 ${formatNumber(d.max_output_tokens)} tok · ${formatBytes(d.total_bytes)}` : '加载中…'}</div>
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
                 <button class="file-chip" type="button" data-action="xray-step" data-step="${curStep - 1}" ${curStep <= 1 ? 'disabled' : ''}>上一步</button>
