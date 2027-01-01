@@ -358,8 +358,8 @@
 
           <div class="traj-bucket-row">
             <span><i class="bucket-sq" style="background:var(--tix-text-tertiary);"></i>System</span>
-            <span><i class="bucket-sq" style="background:var(--tix-info);"></i>User</span>
-            <span><i class="bucket-sq" style="background:var(--tix-success);"></i>History</span>
+            <span title="用户消息 + compacted-summary checkpoint（摘要按 user 角色注入）"><i class="bucket-sq" style="background:var(--tix-info);"></i>User/摘要</span>
+            <span title="assistant 的非工具文本（工具调用参数与 tool 结果计入 Tools）"><i class="bucket-sq" style="background:var(--tix-success);"></i>Assistant 文本</span>
             <span><i class="bucket-sq" style="background:var(--tix-warning);"></i>Tools</span>
           </div>
         </div>
