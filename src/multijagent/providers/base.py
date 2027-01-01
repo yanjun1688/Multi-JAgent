@@ -12,6 +12,10 @@ class ProviderError(RuntimeError):
     """A model provider could not produce a usable response."""
 
 
+class ContextWindowExceeded(ProviderError):
+    """The provider rejected a request because the model context window was exceeded."""
+
+
 class StreamCancelled(ProviderError):
     """Streaming completion was aborted due to run cancellation."""
 

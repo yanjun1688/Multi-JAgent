@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..config import Settings
-from .base import LLMProvider, LLMResponse, ProviderError, ToolCall
+from .base import ContextWindowExceeded, LLMProvider, LLMResponse, ProviderError, ToolCall
 from .openai_compat import OpenAICompatibleProvider
 
 # USD per 1M tokens: (uncached_input, cached_input, output)
@@ -78,6 +78,7 @@ def create_subagent_provider(settings: Settings, *, model_override: str | None =
 __all__ = [
     "LLMProvider",
     "LLMResponse",
+    "ContextWindowExceeded",
     "OpenAICompatibleProvider",
     "ProviderError",
     "ToolCall",

@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from .base import LLMProvider, LLMResponse, ProviderError, StreamCancelled, ToolCall
+from .base import ContextWindowExceeded, LLMProvider, LLMResponse, ProviderError, StreamCancelled, ToolCall
 
 _RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
 
@@ -229,6 +229,21 @@ class OpenAICompatibleProvider(LLMProvider):
     @staticmethod
     def _http_error(response: httpx.Response) -> ProviderError:
         detail = response.text[:800].strip()
+        lowered = detail.lower()
+        overflow_markers = (
+            "context_length_exceeded",
+            "maximum context length",
+            "context window",
+            "context length",
+            "too many tokens",
+            "prompt is too long",
+            "input length",
+            "上下文长度",
+            "上下文窗口",
+            "超出最大上下文",
+        )
+        if response.status_code in {400, 413, 422} and any(marker in lowered for marker in overflow_markers):
+            return ContextWindowExceeded(f"模型上下文窗口溢出: {detail[:600]}")
         if response.status_code == 401:
             hint = "请检查 LLM_API_KEY（或 MULTIJ_API_KEY）与 LLM_BASE_URL（或 MULTIJ_BASE_URL）"
         elif response.status_code == 404:

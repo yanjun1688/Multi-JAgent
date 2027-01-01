@@ -68,7 +68,7 @@
 | 能力 | 使用方式 | 说明 |
 | --- | --- | --- |
 | 真实模型配置 | `.env` 的 `LLM_API_KEY` / `LLM_MODEL_NAME` / `LLM_BASE_URL` | 兼容旧 `MULTIJ_*`；未显式设置 Provider 时存在 `LLM_*` 自动选 `openai`；`doctor --live` 只读探测 `/models` |
-| 上下文治理 | `LLM_HISTORY_CHAR_BUDGET` | 成功写文件的完整工具轮次替换为路径/长度摘要；超预算丢弃最旧完整轮次；失败写入原样保留；不向模型提供伪工具参数；`context_compacted` 事件审计 |
+| 上下文治理（DSH 适配） | `LLM_CONTEXT_WINDOW` + `LLM_COMPACTION_*` | token 压力计量（usage 锚点）→ 先做工具结果 head/tail 修剪 → 仍超阈值时用同模型把最旧平衡范围摘要成 `<compacted-summary>` checkpoint；近期尾部逐字保留；原消息归档到 `runtime/context_compactions/`；溢出时再摘要重试。详见 [docs/context-management.md](docs/context-management.md) |
 | Token 治理 | `LLM_MAX_OUTPUT_TOKENS` / `LLM_MAX_TOTAL_TOKENS` | 输出上限与截断提示；运行累计硬预算，达限立即失败（不返工、不部署）；预算由网关 `usage` 累计 |
 | 取消 | 控制台「取消运行」、`POST /api/runs/{id}/cancel`、`multijagent cancel RUN_ID` | 协作式取消（模型返回/工具执行前检查），停止已有部署，标 `cancelled`；可 `resume` 继续 |
 | 恢复说明 | `resume RUN_ID --note "..."` / `POST /api/runs/{id}/resume` `{note}` | 注入从恢复起点到后续待执行阶段的操作者说明；用于 QA 反馈/文件损坏等事故恢复（≤4000 字） |
@@ -209,7 +209,11 @@ MULTIJ_REQUEST_TIMEOUT=600
 | `LLM_MODEL_NAME` / `MULTIJ_MODEL` | `deepseek-chat`（以代码默认/你的 `.env` 为准） | 真实模型名；当前为 `deepseek-flash` |
 | `LLM_BASE_URL` / `MULTIJ_BASE_URL` | DeepSeek 兼容地址 | 可带 `/v1`；若已含 `/chat/completions` 直接使用 |
 | `LLM_MAX_OUTPUT_TOKENS` / `MULTIJ_MAX_OUTPUT_TOKENS` | `8192` | 单次响应 `max_tokens`；真实长文件生成建议 32768 或更高并允许拆分模块 |
-| `LLM_HISTORY_CHAR_BUDGET` / `MULTIJ_HISTORY_CHAR_BUDGET` | `120000` | 历史字符预算（最低 20000）；成功写入轮次/旧轮次会压缩 |
+| `LLM_CONTEXT_WINDOW` / `MULTIJ_CONTEXT_WINDOW` | `524288` | DSH 风格 token 预算的模型上下文窗口 W（默认按 DeepSeek `deepseek-flash`；其他模型/网关须按实际窗口设置） |
+| `LLM_COMPACTION_THRESHOLD_RATIO` / `LLM_COMPACTION_HEADROOM_TOKENS` / `LLM_COMPACTION_RETAIN_RATIO` | `0.8` / `65536` / `0.16` | 触发阈值 `min(W×ratio, W−O−headroom)`；逐字保留尾部 `(W−O)×ratio`；O = `LLM_MAX_OUTPUT_TOKENS` |
+| `LLM_TOOL_PRUNE_THRESHOLD_CHARS` / `LLM_TOOL_PRUNE_HEAD_CHARS` / `LLM_TOOL_PRUNE_TAIL_CHARS` | `8192` / `4096` / `1024` | 触发压缩后，超阈值的工具结果按头 + 标记 + 尾修剪；原结果进压缩归档 |
+| `LLM_COMPACTION_RETRIES` / `LLM_CONTEXT_OVERFLOW_RETRIES` | `1` / `1` | 阈值内摘要额外尝试次数 / 供应商确认上下文溢出后的恢复重试次数 |
+| `LLM_HISTORY_CHAR_BUDGET` / `MULTIJ_HISTORY_CHAR_BUDGET` | `120000` | 旧 v2 字符预算，仅为兼容旧函数/旧测试保留；**运行时不再使用** |
 | `LLM_MAX_TOTAL_TOKENS` / `MULTIJ_MAX_TOTAL_TOKENS` | `2000000` | 每个运行的硬 Token 预算（累计 input+output）；0 = 不限额；达到后立即失败 |
 | `MULTIJ_TEMPERATURE` | `0.2` | 采样温度 |
 | `MULTIJ_MAX_TURNS` | `16`（最小 4；当前 `.env` 20） | 每阶段每次尝试最多工具调用轮次 |
@@ -265,7 +269,7 @@ flowchart LR
 3. **有界返工**：QA 失败自动从 `test-results.json` 的失败用例名归因到前端/后端（或 QA 在 `defects` 指明）；责任阶段及下游被重置、带反馈重跑；预算耗尽明确失败，不会跳过测试或伪造部署。真实长跑中 UI 设计（JSON 语法）与后端（入口检查/交接）的返工路径被实际触发。
 4. **最小权限工具**：没有通用 shell。需求/产品/UI 只能写产物；前端只能写 `app/static/`；后端不能覆盖静态资源；QA 只能写 `tests/` 并调平台 `run_tests`；运维负责部署文件与 `deploy_local`。越界写入被工作区沙箱拒绝。
 
-**v2 上下文/预算行为**：成功写入的大内容工具轮次会变成 `system` 摘要（路径+字符数），模型要修改需 `read_file`；失败写入原样保留；超字符预算丢弃最旧完整轮次。每次模型返回后检查累计 Token，超出 `LLM_MAX_TOTAL_TOKENS` 立即失败、停止部署、不返工。取消、恢复说明与 `worker_pid` 归属恢复见 [架构文档 13 节](docs/architecture.md)。
+**当前上下文/预算行为（DSH 适配）**：每次模型调用前用 usage 锚点 + 启发式增量估算单次上下文压力；超过 `min(W×0.8, W−O−headroom)` 后，先在需要时把超大工具结果做 head/tail 修剪；若仍超阈值，用同一模型把最旧的平衡范围摘要成 `<compacted-summary>` checkpoint，近期尾部逐字保留，原消息与摘要 usage 归档。模型无法在摘要请求中拆分单个不可分单元。每次模型返回后仍检查累计 Token，超出 `LLM_MAX_TOTAL_TOKENS` 立即失败、停止部署、不返工。完整说明、配置与边界见 [docs/context-management.md](docs/context-management.md)；取消、恢复说明与 `worker_pid` 归属恢复见 [架构文档 13 节](docs/architecture.md)。
 
 更细的状态机、门禁、工具契约、数据库、扩展指南见 [docs/architecture.md](docs/architecture.md)；密钥/沙箱/提示词注入/访问保护见 [docs/security.md](docs/security.md)。
 
@@ -539,7 +543,7 @@ exports/<run_id>-delivery.zip       # 可选导出产物（不提交）
 | 真实模型卡住/输出截断 | 查 `LLM_MAX_OUTPUT_TOKENS`（当前 32768）与 `MULTIJ_REQUEST_TIMEOUT`；视图输出被截断时提示会要求拆分写入，后端可在 `app/` 下拆分模块；工具参数 JSON 被截断会作为失败写入保留供模型修正 |
 | 运行显示 failed/interrupted/cancelled | 控制台「继续运行」或 `multijagent resume <run_id>`；可加 `--note` 给恢复阶段说明；取消运行可再恢复，但不会被标为完成 |
 | 达到 Token 预算 | 运行失败并标注 `token_budget`；查看累计 Token，调整 `.env` 的 `LLM_MAX_TOTAL_TOKENS` 或换更小任务后 `resume`（预算不清零；0=不限额） |
-| 上下文被压缩/`context_compacted` | 正常行为：成功写入的轮次变成路径+字符数摘要；模型需 `read_file` 查看内容再重写，避免把大文件反复送入提示 |
+| 上下文被压缩/`context_compacted` | 正常行为：先可修剪超大工具结果；仍超 token 阈值则旧范围变 `<compacted-summary>` checkpoint，近期尾部和 `conversation_turns` 保留；需要原文时看 `runs/<id>/runtime/context_compactions/` 归档或让模型 `read_file`/`read_artifact` |
 | 8765 被占用 | 平台自动选后续空闲端口或 `--port N` / `--port 0`；实际 URL 见 `deployment.json`、CLI 摘要与运行详情部署卡片 |
 | 控制台 401 / 登录门 | 设置了 `MULTIJ_ACCESS_TOKEN`；在登录页输入令牌（或 API 用 Bearer）。忘记令牌用进程环境变量查看/重启配置；不要在群里/日志里贴令牌 |
 | 导出失败 413 | workspace 超过 200MB；清理生成缓存/大文件或按需从工作区手动打包；导出本身不提供部分包 |

@@ -675,9 +675,10 @@ class Database:
             return loaded if isinstance(loaded, list) else []
 
     # -------------------------------------------------------- conversation log
-    # ``messages_json`` is a rolling prompt window: compact_history() and
-    # prune_successful_write_rounds() delete old messages from it. The public
-    # conversation must instead be append-only so old turns keep their position.
+    # ``messages_json`` is a rolling prompt window: the DSH-style context
+    # manager (prune_tool_results / summary checkpoints) replaces old messages
+    # in it. The public conversation must instead be append-only so old turns
+    # keep their position.
     def list_conversation_turns(self, run_id: str) -> list[dict[str, Any]]:
         with self._read() as conn:
             rows = conn.execute(

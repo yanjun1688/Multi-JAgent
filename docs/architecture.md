@@ -307,6 +307,8 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 
 ### 13.1 上下文治理：以“完整轮次”为单位，绝不改写工具调用参数
 
+> **2027-01-01 更新**：本节下方的旧实现（字符预算、`compact_history`、`prune_successful_write_rounds`）已不被运行时调用，只作为历史设计与兼容性工具保留。当前运行时改为 DSH 风格的 token 计量 + 工具结果 head/tail 修剪 + 同模型摘要 checkpoint + 上下文溢出恢复，见 [docs/context-management.md](context-management.md)。下面的“绝不改写工具调用参数、完整轮次边界、失败写入保留、写层拒绝占位符”教训仍是本次适配的不变量。
+
 首次真实 `deepseek-flash` 长跑暴露了两个问题，并先后在 v2 中修复：
 
 1. **写文件参数回灌导致平方增长**：模型写出的文件内容原样留在 assistant tool_call 历史里，下一轮提示又包含全部生成内容。该次试跑在一个阶段内把输入 Token 从约 4.8k 推到 51k。
@@ -326,7 +328,7 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 ### 13.2 Token 预算与输出控制
 
 - `LLM_MAX_OUTPUT_TOKENS`（默认 8,192）→ 请求 `max_tokens`；真实 DeepSeek 验证 32768 可用。单次写入过大时，模型应拆分为 `app/` 下多个模块（提示词已授权并可拆 `core.py`、`services.py`、`queries.py` 等；`app/main.py` 入口与静态目录归属不变）。
-- `LLM_HISTORY_CHAR_BUDGET`（默认 120,000 字符，最低 20,000）。
+- `LLM_HISTORY_CHAR_BUDGET`（默认 120,000 字符，最低 20,000）：旧 v2 字符预算，**运行时已不使用**；当前 token 上下文配置见 [docs/context-management.md](context-management.md)。
 - `LLM_MAX_TOTAL_TOKENS`（默认 2,000,000；0 表示不设硬上限）：**每次模型返回后立刻检查** `input_tokens + output_tokens`（SQLite runs 累计），达到即抛出 `TokenBudgetExceeded`，`Orchestrator._finish_budget_exceeded` 不做返工，直接：停止该 run 的托管部署（若有）→ 当前阶段 + `token_budget` failed check → run `failed` → `run_failed` 事件（`data.reason="token_budget"`）。会话查询方法 `Database.get_token_totals`。可通过 `multijagent resume RUN_ID` 在调高预算后继续（预算按累计 Token 判断，不会“恢复即清零”）。
 - OpenAI provider 解析 `usage`、`finish_reason`、`reasoning_content` 并返回；`reasoning_content` 会回传 assistant 历史；429/5xx 按 `Retry-After` 或退避重试（默认共 2 次）；400/413/422 的错误消息提醒上下文/token 限制。
 - `doctor --live` 只调用 GET `/models`；不发起计费 chat。

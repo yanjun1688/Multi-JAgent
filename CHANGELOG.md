@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — DSH-style token-metered context management (2027-01-01)
+
+- Replaced the runtime's legacy character-budget compaction (`compact_history` / `prune_successful_write_rounds`) with a DeepSeek Harness 0.3-inspired context manager in `subagents/context_mgmt.py`:
+  - usage-anchored token pressure (`ContextMeter`) with configurable window / headroom / threshold / retention;
+  - deterministic head + marker + tail pruning for oversized tool results **only after** pressure reaches the trigger;
+  - same-provider summary checkpoints (`<compacted-summary>`) replacing the oldest balanced span, keeping the recent tail verbatim and preserving tool-call/result pair boundaries;
+  - append-only JSON archives under `runtime/context_compactions/` with originals, summary, before/after tokens and summary usage;
+  - provider-classified context-window overflow recovery with bounded summary retry, plus token accounting for summary calls.
+- Fixed the legacy compaction budget's image blind spot in the runtime measurement: image base64 is priced as a fixed per-image estimate, not as text characters.
+- New configuration: `LLM_CONTEXT_WINDOW` / `LLM_COMPACTION_*` / `LLM_TOOL_PRUNE_*` / `LLM_CONTEXT_OVERFLOW_RETRIES` / `MULTIJ_CONTEXT_COMPACTION`. Legacy `LLM_HISTORY_CHAR_BUDGET` stays for backward-compatible helper APIs but is no longer read by `run_loop`.
+- Added `docs/context-management.md` with the DSH source references, adapted flow, configuration and limits. The pre-existing v2 section in `docs/architecture.md` is marked as historical design.
+- Added `tests/test_context_management_dsh.py` covering policy math, usage anchors, image pricing, tool pruning, summary replacement/archive, overflow recovery and provider error classification.
+
 ## 2.0.0 — 2026-12-29
 
 Product-hardening release driven by a real `deepseek-flash` run and a capability comparison with DeepSeek Harness 0.3.0-rc.5. The core seven-stage pipeline and tool contracts remain backward compatible.

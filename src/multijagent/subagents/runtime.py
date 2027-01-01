@@ -21,7 +21,7 @@ from ..errors import RunCancelled, TokenBudgetExceeded
 from ..mcp_client import MCPClientManager
 from ..memory import format_memory_block, load_project_rules
 from ..models import DefineSubAgentArgs, SendSubAgentMessageArgs, SpawnSubAgentArgs, SubAgentReply
-from ..providers import LLMProvider, create_provider, estimate_call_cost
+from ..providers import ContextWindowExceeded, LLMProvider, create_provider, estimate_call_cost
 from ..providers.base import StreamCancelled
 from ..skills import SkillEntry, discover_skills, format_skills_index
 from ..storage import ArtifactStore, Workspace
@@ -31,8 +31,15 @@ from ..tools.testing import TestRunner
 from .compaction import (
     _assistant_message,
     _serialize_tool_result,
-    compact_history,
-    prune_successful_write_rounds,
+)
+from .context_mgmt import (
+    ContextMeter,
+    ContextPolicy,
+    apply_summary,
+    build_summary_request,
+    prune_tool_results,
+    select_overflow_cut,
+    select_summary_cut,
 )
 from .harness import MAX_CONSECUTIVE_HARNESS_BLOCKS
 from .profiles import (
@@ -111,6 +118,16 @@ class SubAgentRuntime:
         self._snapshot_dir.mkdir(parents=True, exist_ok=True)
         existing_steps = [int(p.stem) for p in self._snapshot_dir.glob("*.json") if p.stem.isdigit()]
         self._llm_seq = max(existing_steps, default=0)
+        self._context_policy = ContextPolicy.from_settings(settings)
+        self._context_meter = ContextMeter(self._context_policy)
+        self._compaction_dir = (Path(self.settings.runs_dir) / self.run_id / "runtime" / "context_compactions").resolve()
+        self._compaction_dir.mkdir(parents=True, exist_ok=True)
+        existing_compactions = [
+            int(p.name.split("_", 1)[0])
+            for p in self._compaction_dir.glob("*.json")
+            if p.name.split("_", 1)[0].isdigit()
+        ]
+        self._compaction_seq = max(existing_compactions, default=0)
         self.checkpoints = CheckpointManager(Path(self.settings.runs_dir) / self.run_id / "runtime" / "checkpoints")
         self.approvals = ApprovalManager(
             enabled=bool(self.settings.require_approval),
@@ -373,6 +390,291 @@ class SubAgentRuntime:
             tmp.replace(target)
         except Exception:  # noqa: BLE001
             pass
+
+    def _write_compaction_archive(self, payload: dict[str, Any]) -> str:
+        with self._lock:
+            self._compaction_seq += 1
+            seq = self._compaction_seq
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(payload.get("agent_id") or "agent"))[:60]
+        target = self._compaction_dir / f"{seq:04d}_{safe}.json"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(target)
+        return str(target)
+
+    def _account_context_usage(
+        self,
+        *,
+        response: Any,
+        model_name: str,
+        is_subagent: bool,
+        agent_id: str,
+    ) -> dict[str, Any]:
+        """Account auxiliary (compaction summary) usage without creating an llm_call step."""
+        usage = response.usage or {}
+        in_tok = int(usage.get("prompt_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or 0)
+        cached_tok = int(usage.get("cached_tokens") or 0)
+        if in_tok > 0 or out_tok > 0:
+            if is_subagent:
+                self.db.add_subagent_tokens(self.run_id, agent_id, in_tok, out_tok)
+            else:
+                self.db.add_tokens(self.run_id, in_tok, out_tok)
+        cost_info = estimate_call_cost(model_name, in_tok, cached_tok, out_tok)
+        if cost_info["cost_usd"]:
+            with self._lock:
+                self._total_cost_usd += float(cost_info["cost_usd"])
+        return {
+            "prompt_tokens": in_tok,
+            "completion_tokens": out_tok,
+            "cached_tokens": cached_tok,
+            **cost_info,
+        }
+
+    def _summarize_context(
+        self,
+        *,
+        agent_id: str,
+        agent_label: str,
+        messages: list[dict[str, Any]],
+        cut: int,
+        provider: LLMProvider,
+        tools: list[dict[str, Any]],
+        before_tokens: int,
+        reason: str,
+        is_subagent: bool,
+    ) -> dict[str, Any]:
+        """DSH-style checkpoint: replay the prefix, ask the same model for a summary, replace old span."""
+        shadowed = [dict(message) for message in messages[1:cut]]
+        before_chars = sum(len(json.dumps(message, ensure_ascii=False)) for message in messages)
+        model_name = str(getattr(provider, "model", self.settings.model))
+        request = build_summary_request(messages, cut)
+        started = time.perf_counter()
+        try:
+            response = provider.chat(request, tools)
+        except (RunCancelled, TokenBudgetExceeded):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            error_text = f"{type(exc).__name__}: {exc}"[:600]
+            self._emit_raw(
+                "context_compacted",
+                f"{agent_label} 上下文摘要失败，保留原上下文：{error_text}",
+                agent_id,
+                {"phase": "summary_failed", "reason": reason, "error": error_text},
+            )
+            return {"ok": False, "error": error_text}
+        duration_ms = max(1, round((time.perf_counter() - started) * 1000))
+        usage = self._account_context_usage(
+            response=response,
+            model_name=model_name,
+            is_subagent=is_subagent,
+            agent_id=agent_id,
+        )
+        summary = str(response.content or "").strip()
+        if not summary:
+            error_text = "摘要模型未返回文本"
+            self._emit_raw(
+                "context_compacted",
+                f"{agent_label} 上下文摘要失败：{error_text}",
+                agent_id,
+                {"phase": "summary_failed", "reason": reason, "error": error_text, "usage": usage},
+            )
+            return {"ok": False, "error": error_text, "usage": usage}
+
+        candidate = apply_summary(messages, cut, summary)
+        after_tokens = self._context_meter.measure(agent_id, candidate, tools).tokens
+        if after_tokens >= before_tokens:
+            error_text = "摘要未缩短上下文（缩减验证未通过），未替换"
+            self._emit_raw(
+                "context_compacted",
+                f"{agent_label} 上下文摘要失败：{error_text}",
+                agent_id,
+                {"phase": "summary_failed", "reason": reason, "error": error_text, "usage": usage},
+            )
+            return {"ok": False, "error": error_text, "usage": usage}
+
+        after_chars = sum(len(json.dumps(message, ensure_ascii=False)) for message in candidate)
+        policy = self._context_policy
+        archive_path = self._write_compaction_archive(
+            {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "kind": "summary",
+                "reason": reason,
+                "agent_id": agent_id,
+                "agent_label": agent_label,
+                "before_tokens": before_tokens,
+                "after_tokens": after_tokens,
+                "threshold_tokens": policy.threshold_tokens,
+                "retain_tokens": policy.retain_tokens,
+                "cut_index": cut,
+                "shadowed_messages": shadowed,
+                "summary": summary,
+                "summary_model": model_name,
+                "summary_usage": usage,
+                "duration_ms": duration_ms,
+                "before_chars": before_chars,
+                "after_chars": after_chars,
+            }
+        )
+        messages[:] = candidate
+        self._emit_raw(
+            "context_compacted",
+            f"{agent_label} 上下文摘要压缩：{before_tokens} → {after_tokens} tokens（旧 {cut - 1} 条 → 1 条 checkpoint）",
+            agent_id,
+            {
+                "phase": "summary",
+                "reason": reason,
+                "before_tokens": before_tokens,
+                "after_tokens": after_tokens,
+                "threshold_tokens": policy.threshold_tokens,
+                "retain_tokens": policy.retain_tokens,
+                "replaced_messages": cut - 1,
+                "before_chars": before_chars,
+                "after_chars": after_chars,
+                "archive": archive_path,
+                "usage": usage,
+                "duration_ms": duration_ms,
+            },
+        )
+        return {"ok": True, "before_tokens": before_tokens, "after_tokens": after_tokens, "archive": archive_path, "usage": usage}
+
+    def _prepare_context_before_call(
+        self,
+        *,
+        agent_id: str,
+        agent_label: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        provider: LLMProvider,
+        is_subagent: bool,
+    ) -> None:
+        """DSH-style pre-step: prune huge tool results, then summarize a balanced old span."""
+        policy = self._context_policy
+        if not policy.enabled:
+            return
+        measurement = self._context_meter.measure(agent_id, messages, tools)
+        if measurement.tokens < measurement.threshold_tokens:
+            return
+        before_tokens = measurement.tokens
+        pruned = prune_tool_results(messages, policy)
+        if pruned:
+            after_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+            archive_path = self._write_compaction_archive(
+                {
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "kind": "tool_prune",
+                    "reason": "pressure",
+                    "agent_id": agent_id,
+                    "agent_label": agent_label,
+                    "before_tokens": before_tokens,
+                    "after_tokens": after_tokens,
+                    "threshold_tokens": policy.threshold_tokens,
+                    "records": pruned,
+                }
+            )
+            self._emit_raw(
+                "context_compacted",
+                f"{agent_label} 上下文压缩：已修剪 {len(pruned)} 条超大工具结果（{before_tokens} → {after_tokens} tokens）",
+                agent_id,
+                {
+                    "phase": "tool_prune",
+                    "reason": "pressure",
+                    "before_tokens": before_tokens,
+                    "after_tokens": after_tokens,
+                    "threshold_tokens": policy.threshold_tokens,
+                    "pruned_count": len(pruned),
+                    "archive": archive_path,
+                },
+            )
+            measurement = self._context_meter.measure(agent_id, messages, tools)
+
+        for _ in range(1 + max(0, int(policy.compaction_retries))):
+            if measurement.tokens < measurement.threshold_tokens:
+                break
+            cut = select_summary_cut(messages, policy.retain_tokens)
+            if cut is None:
+                break
+            result = self._summarize_context(
+                agent_id=agent_id,
+                agent_label=agent_label,
+                messages=messages,
+                cut=cut,
+                provider=provider,
+                tools=tools,
+                before_tokens=measurement.tokens,
+                reason="pressure",
+                is_subagent=is_subagent,
+            )
+            if not result.get("ok"):
+                break
+            measurement = self._context_meter.measure(agent_id, messages, tools)
+        self._check_budget()
+
+    def _recover_context_overflow(
+        self,
+        *,
+        agent_id: str,
+        agent_label: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        provider: LLMProvider,
+        is_subagent: bool,
+        error_text: str,
+    ) -> bool:
+        """DSH overflow recovery: deterministic prune + one aggressive head reduction."""
+        policy = self._context_policy
+        if not policy.enabled:
+            return False
+        before_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+        changed = False
+        pruned = prune_tool_results(messages, policy)
+        if pruned:
+            after_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+            archive_path = self._write_compaction_archive(
+                {
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "kind": "tool_prune",
+                    "reason": "overflow",
+                    "agent_id": agent_id,
+                    "agent_label": agent_label,
+                    "before_tokens": before_tokens,
+                    "after_tokens": after_tokens,
+                    "threshold_tokens": policy.threshold_tokens,
+                    "records": pruned,
+                }
+            )
+            self._emit_raw(
+                "context_compacted",
+                f"{agent_label} 上下文溢出恢复：已修剪 {len(pruned)} 条超大工具结果（{before_tokens} → {after_tokens} tokens）",
+                agent_id,
+                {
+                    "phase": "tool_prune",
+                    "reason": "overflow",
+                    "before_tokens": before_tokens,
+                    "after_tokens": after_tokens,
+                    "threshold_tokens": policy.threshold_tokens,
+                    "pruned_count": len(pruned),
+                    "archive": archive_path,
+                    "error": error_text[:300],
+                },
+            )
+            changed = True
+        cut = select_overflow_cut(messages, max(1, policy.threshold_tokens))
+        if cut is not None:
+            before_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+            result = self._summarize_context(
+                agent_id=agent_id,
+                agent_label=agent_label,
+                messages=messages,
+                cut=cut,
+                provider=provider,
+                tools=tools,
+                before_tokens=before_tokens,
+                reason="overflow",
+                is_subagent=is_subagent,
+            )
+            changed = bool(result.get("ok")) or changed
+        return changed
 
     def _is_run_cancelled(self) -> bool:
         return self.db.is_cancel_requested(self.run_id)
@@ -1001,38 +1303,58 @@ class SubAgentRuntime:
                     }
                 )
 
-            compacted, before, after = compact_history(messages, self.settings.history_char_budget)
-            if compacted:
-                self._emit_raw(
-                    "context_compacted",
-                    f"{agent_label} 上下文压缩：{before} → {after} 字符",
-                    agent_id,
-                    {"before_chars": before, "after_chars": after},
-                )
-
-            raw_buckets = _estimate_context_buckets(messages, tools)
+            # DSH-style context management: token-metered pressure → tool-result
+            # pruning → summary checkpoint for the oldest balanced span.
+            self._prepare_context_before_call(
+                agent_id=agent_id,
+                agent_label=agent_label,
+                messages=messages,
+                tools=tools,
+                provider=provider,
+                is_subagent=is_subagent,
+            )
             t0 = time.perf_counter()
 
             def _is_cancelled_now() -> bool:
                 return self._is_run_cancelled() or (cancel_event is not None and cancel_event.is_set())
 
-            if self.live_sink is not None:
+            def _call_provider() -> Any:
+                if self.live_sink is not None:
+                    try:
+                        return _stream_with_sink(
+                            provider,
+                            messages,
+                            tools,
+                            self.live_sink,
+                            agent_id,
+                            agent_label,
+                            is_cancelled=_is_cancelled_now,
+                        )
+                    except StreamCancelled as exc:
+                        if self._is_run_cancelled():
+                            raise RunCancelled("用户已请求取消运行") from exc
+                        raise SubAgentCancelled("子代理已取消") from exc
+                return provider.chat(messages, tools)
+
+            overflow_retries = max(0, int(self._context_policy.overflow_retries))
+            for _attempt in range(overflow_retries + 1):
                 try:
-                    response = _stream_with_sink(
-                        provider,
-                        messages,
-                        tools,
-                        self.live_sink,
-                        agent_id,
-                        agent_label,
-                        is_cancelled=_is_cancelled_now,
+                    response = _call_provider()
+                    break
+                except ContextWindowExceeded as exc:
+                    if _attempt >= overflow_retries:
+                        raise
+                    changed = self._recover_context_overflow(
+                        agent_id=agent_id,
+                        agent_label=agent_label,
+                        messages=messages,
+                        tools=tools,
+                        provider=provider,
+                        is_subagent=is_subagent,
+                        error_text=str(exc),
                     )
-                except StreamCancelled as exc:
-                    if self._is_run_cancelled():
-                        raise RunCancelled("用户已请求取消运行") from exc
-                    raise SubAgentCancelled("子代理已取消") from exc
-            else:
-                response = provider.chat(messages, tools)
+                    if not changed:
+                        raise
             duration_ms = max(1, round((time.perf_counter() - t0) * 1000))
             turns_done += 1
             if self._is_run_cancelled():
@@ -1045,8 +1367,12 @@ class SubAgentRuntime:
             out_tok = int(usage.get("completion_tokens") or 0)
             cached_tok = int(usage.get("cached_tokens") or 0)
             miss_tok = int(usage.get("cache_miss_tokens") or max(0, in_tok - cached_tok))
+            # Measure buckets after overflow recovery: the surface sent may have
+            # been compacted between the first attempt and this successful call.
+            raw_buckets = _estimate_context_buckets(messages, tools)
             buckets = _scale_buckets_to_prompt(raw_buckets, in_tok)
             model_name = getattr(provider, "model", self.settings.model)
+            self._context_meter.record_usage(agent_id, in_tok, messages, tools)
             cost_info = estimate_call_cost(model_name, in_tok, cached_tok, out_tok)
             with self._lock:
                 self._total_cost_usd += cost_info["cost_usd"]
@@ -1126,7 +1452,6 @@ class SubAgentRuntime:
                     "deliverables": list(dict.fromkeys([*executor.files_changed, *executor.artifacts_written])),
                 }, turns_done
 
-            assistant_index = len(messages)
             messages.append(_assistant_message(response))
 
             # Execute multiple spawn/send tool calls concurrently when emitted in one turn.
@@ -1305,15 +1630,6 @@ class SubAgentRuntime:
                     )
             else:
                 recent_signatures.clear()
-
-            write_prune_threshold = int(self.settings.history_char_budget * 0.72)
-            if prune_successful_write_rounds(messages, assistant_index, min_history_chars=write_prune_threshold):
-                self._emit_raw(
-                    "context_compacted",
-                    f"{agent_label} 已压缩上一轮大文件写入上下文",
-                    agent_id,
-                    {"phase": "write_prune"},
-                )
 
         if is_subagent:
             return {

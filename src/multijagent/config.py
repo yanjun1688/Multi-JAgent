@@ -26,6 +26,17 @@ class Settings:
     max_output_tokens: int = 8192
     history_char_budget: int = 120_000
     max_total_tokens: int = 2_000_000
+    # DSH-style token-metered context compaction. See subagents/context_mgmt.py.
+    context_window_tokens: int = 524_288
+    context_threshold_ratio: float = 0.8
+    context_headroom_tokens: int = 65_536
+    context_retain_ratio: float = 0.16
+    context_tool_prune_threshold_chars: int = 8_192
+    context_tool_prune_head_chars: int = 4_096
+    context_tool_prune_tail_chars: int = 1_024
+    context_compaction_retries: int = 1
+    context_overflow_retries: int = 1
+    context_compaction_enabled: bool = True
     max_turns: int = 16
     request_timeout: float = 180.0
     host: str = "127.0.0.1"
@@ -71,6 +82,16 @@ class Settings:
             "temperature": self.temperature,
             "max_output_tokens": self.max_output_tokens,
             "history_char_budget": self.history_char_budget,
+            "context_window_tokens": self.context_window_tokens,
+            "context_threshold_ratio": self.context_threshold_ratio,
+            "context_headroom_tokens": self.context_headroom_tokens,
+            "context_retain_ratio": self.context_retain_ratio,
+            "context_tool_prune_threshold_chars": self.context_tool_prune_threshold_chars,
+            "context_tool_prune_head_chars": self.context_tool_prune_head_chars,
+            "context_tool_prune_tail_chars": self.context_tool_prune_tail_chars,
+            "context_compaction_retries": self.context_compaction_retries,
+            "context_overflow_retries": self.context_overflow_retries,
+            "context_compaction_enabled": self.context_compaction_enabled,
             "max_total_tokens": self.max_total_tokens,
             "max_turns": self.max_turns,
             "deploy_host": self.deploy_host,
@@ -192,6 +213,19 @@ def load_settings(root: str | Path | None = None) -> Settings:
             0,
             _read_int_alias(("LLM_MAX_TOTAL_TOKENS", "MULTIJ_MAX_TOTAL_TOKENS"), 2_000_000),
         ),
+        context_window_tokens=max(
+            1,
+            _read_int_alias(("LLM_CONTEXT_WINDOW", "MULTIJ_CONTEXT_WINDOW"), 524_288),
+        ),
+        context_threshold_ratio=_read_float("LLM_COMPACTION_THRESHOLD_RATIO", 0.8),
+        context_headroom_tokens=max(0, _read_int("LLM_COMPACTION_HEADROOM_TOKENS", 65_536)),
+        context_retain_ratio=_read_float("LLM_COMPACTION_RETAIN_RATIO", 0.16),
+        context_tool_prune_threshold_chars=max(256, _read_int("LLM_TOOL_PRUNE_THRESHOLD_CHARS", 8_192)),
+        context_tool_prune_head_chars=max(0, _read_int("LLM_TOOL_PRUNE_HEAD_CHARS", 4_096)),
+        context_tool_prune_tail_chars=max(0, _read_int("LLM_TOOL_PRUNE_TAIL_CHARS", 1_024)),
+        context_compaction_retries=max(0, _read_int("LLM_COMPACTION_RETRIES", 1)),
+        context_overflow_retries=max(0, _read_int("LLM_CONTEXT_OVERFLOW_RETRIES", 1)),
+        context_compaction_enabled=_read_bool("MULTIJ_CONTEXT_COMPACTION", True),
         max_turns=max(4, _read_int("MULTIJ_MAX_TURNS", 16)),
         request_timeout=max(5.0, _read_float("MULTIJ_REQUEST_TIMEOUT", 180.0)),
         host=os.getenv("MULTIJ_HOST", "127.0.0.1").strip() or "127.0.0.1",
