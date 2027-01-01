@@ -294,7 +294,13 @@ def test_run_loop_recovers_from_context_window_overflow(make_settings, tmp_path:
     assert provider.normal_calls == 2
     assert provider.summary_calls == 1
     assert any(e[0] == "context_compacted" and e[3].get("reason") == "overflow" for e in events)
-    assert any(e[0] == "llm_call" for e in events)
+    llm_event = next(e for e in events if e[0] == "llm_call")
+    assert llm_event[3]["context_window_tokens"] == 8000
+    assert llm_event[3]["context_threshold_tokens"] == 6000
+    assert llm_event[3]["context_retain_tokens"] == 1120
+    snapshot = json.loads((runtime._snapshot_dir / "1.json").read_text(encoding="utf-8"))
+    assert snapshot["context_window_tokens"] == 8000
+    assert snapshot["context_threshold_tokens"] == 6000
     assert messages[-1]["content"] == "recovered answer"
 
 

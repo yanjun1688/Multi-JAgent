@@ -33,8 +33,9 @@
         const promptTok = Number(d.prompt_tokens) || 0;
         const compTok = Number(d.completion_tokens) || 0;
         const cachedTok = Number(d.cached_tokens) || 0;
+        const ctxWindow = Math.max(1, Number(d.context_window_tokens) || contextWindow);
         const hitPct = promptTok > 0 ? Math.min(100, Math.max(0, (cachedTok / promptTok) * 100)) : 0;
-        const ctxPct = Math.min(100, Math.max(0, (promptTok / contextWindow) * 100));
+        const ctxPct = Math.min(100, Math.max(0, (promptTok / ctxWindow) * 100));
         const buckets = d.buckets || { system: 1, user: 1, history: 1, tools: 1 };
         const bTotal = Math.max(1, (buckets.system || 0) + (buckets.user || 0) + (buckets.history || 0) + (buckets.tools || 0));
         return {
@@ -49,6 +50,7 @@
           cachedTok,
           hitPct,
           ctxPct,
+          ctxWindow,
           durationMs: Number(d.duration_ms) || 0,
           tps: Number(d.throughput_tps) || 0,
           sysShare: (buckets.system || 0) / bTotal,
@@ -130,15 +132,16 @@
     // Guard sub-50ms offline demo runs from showing unrealistic 100k+ t/s
     const avgTps = totalDurMs >= 50 ? (sumCompAll / (totalDurMs / 1000)) : 0;
 
-    // Count true KV cache breaks within the same agentId (ignore restarted turn-1 and pure large-append dilution).
+    // Count sharp provider cache-hit regressions within the same agentId.
+    // A follow-up restarts `turn` at 1 but keeps the same agent/session lineage,
+    // so it must not be treated as a cold start.
     let cacheBreaks = 0;
     const lastByAgent = {};
     for (const p of points) {
       const prev = lastByAgent[p.agentId];
       if (prev) {
-        const isRestartTurn1 = p.turn === 1 && prev.turn > 1;
         const cachedDropped = prev.cachedTok > 0 && p.cachedTok < prev.cachedTok * 0.85;
-        if (!isRestartTurn1 && cachedDropped && (prev.hitPct - p.hitPct) >= 15) {
+        if (cachedDropped && (prev.hitPct - p.hitPct) >= 15) {
           cacheBreaks += 1;
         }
       }
