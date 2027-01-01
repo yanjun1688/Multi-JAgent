@@ -403,14 +403,14 @@
           <button class="sider-nav-item ${state.navView === 'chat' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="chat" title="对话工作台">
             ${icon('chat', 15)} <span class="sider-item-text">对话</span>
           </button>
-          <button class="sider-nav-item ${state.navView === 'agents' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="agents" title="智能体团队">
-            ${icon('users', 15)} <span class="sider-item-text">智能体</span>
+          <button class="sider-nav-item ${state.navView === 'agents' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="agents" title="SubAgent 角色模板库（角色模板，不是本次运行的成员）">
+            ${icon('users', 15)} <span class="sider-item-text">角色模板</span>
           </button>
           <button class="sider-nav-item ${state.navView === 'billing' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="billing" title="用量统计与费用账单">
             ${icon('receipt', 15)} <span class="sider-item-text">用量账单</span>
           </button>
-          <button class="sider-nav-item ${state.navView === 'evals' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="evals" title="自动化基准评测集">
-            ${icon('activity', 15)} <span class="sider-item-text">基准评测</span>
+          <button class="sider-nav-item ${state.navView === 'evals' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="evals" title="确定性工程回归与失败回放（不是模型能力基准）">
+            ${icon('activity', 15)} <span class="sider-item-text">工程回归</span>
           </button>
           <button class="sider-nav-item ${state.navView === 'memory' ? 'active' : ''}" type="button" data-action="set-nav" data-nav="memory" title="持久化记忆管理">
             ${icon('bookmark', 15)} <span class="sider-item-text">记忆管理</span>

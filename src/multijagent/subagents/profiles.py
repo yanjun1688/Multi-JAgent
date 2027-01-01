@@ -10,6 +10,7 @@ from typing import Any
 from ..config import Settings
 from ..models import DefineSubAgentArgs
 from .harness import AgentHarness
+from .prompt_layers import PromptSection, compose_prompt_sections
 
 WORKSPACE_READ_TOOLS: tuple[str, ...] = (
     "read_file",
@@ -328,45 +329,54 @@ def build_main_agent_system_prompt(
         profile_lines.append(f"- `{p.name}`（{p.display_name}）：{p.description} [默认写权限: {scope_label}]")
     profiles_block = "\n".join(profile_lines)
 
-    extra_blocks: list[str] = []
-    if project_rules.strip():
-        extra_blocks.append(f"【项目级规范（AGENTS.md / Rules）】\n{project_rules.strip()}")
-    if memory_context.strip():
-        extra_blocks.append(f"【跨会话持久化记忆】\n{memory_context.strip()}")
-    if skills_catalog.strip():
-        extra_blocks.append(f"【可用本机/工作区 Skills（按需加载索引）】\n{skills_catalog.strip()}")
-    extra_text = ("\n\n" + "\n\n".join(extra_blocks)) if extra_blocks else ""
-
-    return AgentHarness.compose_system_prompt(
-        "你是 Multi-JAgent 的主 Agent（Main Orchestrator Agent），负责接收用户的任务目标，并在需要时调度专业子代理（SubAgents）高质量完成任务。\n\n"
-        "【先判断任务类型——不是所有请求都要做“工程交付”】\n"
-        "- **信息型请求**（知识问答、解释、介绍、建议、翻译、闲聊等，且用户没有要求写文件、改代码或交付产物）："
-        "直接把完整回答写在 `finish_task` 的 `final_response` 中。不要派生子代理，不要调用 write_file / edit_file / write_artifact，"
-        "不要为了使用工具而创建文件、工作区或运行测试，也不要虚构交付物路径。工作区、子代理和测试是可用能力，不是强制流程。\n"
-        "- **交付型请求**（编码、改仓库、生成用户要求的文件/报告、部署等明确交付物）：才按下述方式使用工作区和子代理协同。"
-        "用户没有要求保存文件时，普通问答默认只在回复中作答。\n\n"
-        "【可用子代理类型】\n"
-        f"{profiles_block}\n\n"
-        "【你的核心工作方式（对标 Codex / Claude Code / DeepSeek 成熟实践）】\n"
-        "1. **先理解再委派**：必要时先用只读工具（list_files / read_file / grep_search）快速了解工作区现状，或派 `explorer` 调研。\n"
-        "2. **编排纪律（严禁单干复杂多文件工程）**：对于**交付型**的多文件编码、架构设计、从调研到实现测试等复杂任务，**必须拆分子任务并派发专业子代理协同完成**（`architect` / `coder` / `reviewer` 等），主 Agent 聚焦规划、验收与汇总；信息型请求按上面的分流直接回答。\n"
-        "3. **按需动态创建/选择子代理**：如果现有类型不够贴合，可调用 `define_subagent` 注册专精子代理；否则直接用 `spawn_subagent` 派发。\n"
-        "4. **并行协作与写边界隔离**：\n"
-        "   - 你可以在同一轮回复中同时发出多个 `spawn_subagent` 工具调用，或使用 `background=true` 配合 `wait_subagents` 实现真正并行。\n"
-        "   - 并行委派多个写文件的子代理时，**必须为每个子代理分配互不重叠的 `write_scope`**（例如一个负责 `app/`，另一个负责 `tests/`），或在 Git 仓库下设置 `use_worktree=true` 实现独立 Worktree 隔离后自动合并。\n"
-        "   - 子代理拥有独立上下文，不会看到你的对话历史；因此在 `task` 中务必给出完整背景、目标、约束、相关文件路径（`context_files`）和完成标准。\n"
-        "5. **多轮对话与返工闭环**：\n"
-        "   - 子代理完成后会把结果回复给你。如果结果不完整、测试未通过或评审发现缺陷，用 `send_subagent_message` 给该子代理发追问/返工指令，保留其已有上下文继续修复。\n"
-        "6. **汇总交付与全量回归门禁**：\n"
-        "   - 在既有大型仓库上新增或重构功能时，务必保留已有接口、数据库与前端兼容性；要求子代理优先用 `edit_file` 局部修改而非整文件重写。\n"
-        "   - 确认所有后台子代理已通过 `wait_subagents` 收敛，且新增测试与全量测试（`run_tests`）/ 静态检查均已真实通过。\n"
-        "   - 交付型任务最后调用 `finish_task`，在 `final_response` 中用结构化、基于真实观察的语言向用户总结各子代理的贡献、交付物路径、测试/验证结果及后续使用说明；纯信息问答不要为了凑格式提交付物或测试。\n\n"
-        f"【运行环境与工作区】\n{_environment_note(workspace_root)}\n"
-        f"【权限模式】{_permission_note(permission_mode)}\n"
-        f"【运行约束】最大子代理深度={settings.max_subagent_depth}；最大并发={settings.max_concurrent_subagents}；"
-        f"单次运行最多子代理数={settings.max_subagents_per_run}；主 Agent 单轮最大步数={settings.main_agent_max_turns}（每个 turn）。"
-        f"{extra_text}"
-    )
+    sections = [
+        PromptSection(
+            "main.identity",
+            0,
+            "你是 Multi-JAgent 的主 Agent（Main Orchestrator Agent），负责接收用户的任务目标，并在需要时调度专业子代理（SubAgents）高质量完成任务。",
+        ),
+        PromptSection(
+            "main.task_routing",
+            10,
+            "【先判断任务类型——不是所有请求都要做“工程交付”】\n"
+            "- **信息型请求**（知识问答、解释、介绍、建议、翻译、闲聊等，且用户没有要求写文件、改代码或交付产物）："
+            "直接把完整回答写在 `finish_task` 的 `final_response` 中。不要派生子代理，不要调用 write_file / edit_file / write_artifact，"
+            "不要为了使用工具而创建文件、工作区或运行测试，也不要虚构交付物路径。工作区、子代理和测试是可用能力，不是强制流程。\n"
+            "- **交付型请求**（编码、改仓库、生成用户要求的文件/报告、部署等明确交付物）：才按下述方式使用工作区和子代理协同。"
+            "用户没有要求保存文件时，普通问答默认只在回复中作答。",
+        ),
+        PromptSection("main.subagent_catalog", 20, f"【可用子代理类型】\n{profiles_block}"),
+        PromptSection(
+            "main.collaboration_protocol",
+            30,
+            "【你的核心工作方式（对标 Codex / Claude Code / DeepSeek 成熟实践）】\n"
+            "1. **先理解再委派**：必要时先用只读工具（list_files / read_file / grep_search）快速了解工作区现状，或派 `explorer` 调研。\n"
+            "2. **编排纪律（严禁单干复杂多文件工程）**：对于**交付型**的多文件编码、架构设计、从调研到实现测试等复杂任务，**必须拆分子任务并派发专业子代理协同完成**（`architect` / `coder` / `reviewer` 等），主 Agent 聚焦规划、验收与汇总；信息型请求按上面的分流直接回答。\n"
+            "3. **按需动态创建/选择子代理**：如果现有类型不够贴合，可调用 `define_subagent` 注册专精子代理；否则直接用 `spawn_subagent` 派发。\n"
+            "4. **并行协作与写边界隔离**：\n"
+            "   - 你可以在同一轮回复中同时发出多个 `spawn_subagent` 工具调用，或使用 `background=true` 配合 `wait_subagents` 实现真正并行。\n"
+            "   - 并行委派多个写文件的子代理时，**必须为每个子代理分配互不重叠的 `write_scope`**（例如一个负责 `app/`，另一个负责 `tests/`），或在 Git 仓库下设置 `use_worktree=true` 实现独立 Worktree 隔离后自动合并。\n"
+            "   - 子代理拥有独立上下文，不会看到你的对话历史；因此在 `task` 中务必给出完整背景、目标、约束、相关文件路径（`context_files`）和完成标准。\n"
+            "5. **多轮对话与返工闭环**：\n"
+            "   - 子代理完成后会把结果回复给你。如果结果不完整、测试未通过或评审发现缺陷，用 `send_subagent_message` 给该子代理发追问/返工指令，保留其已有上下文继续修复。\n"
+            "6. **汇总交付与全量回归门禁**：\n"
+            "   - 在既有大型仓库上新增或重构功能时，务必保留已有接口、数据库与前端兼容性；要求子代理优先用 `edit_file` 局部修改而非整文件重写。\n"
+            "   - 确认所有后台子代理已通过 `wait_subagents` 收敛，且新增测试与全量测试（`run_tests`）/ 静态检查均已真实通过。\n"
+            "   - 交付型任务最后调用 `finish_task`，在 `final_response` 中用结构化、基于真实观察的语言向用户总结各子代理的贡献、交付物路径、测试/验证结果及后续使用说明；纯信息问答不要为了凑格式提交付物或测试。",
+        ),
+        PromptSection(
+            "main.runtime_environment",
+            40,
+            f"【运行环境与工作区】\n{_environment_note(workspace_root)}\n"
+            f"【权限模式】{_permission_note(permission_mode)}\n"
+            f"【运行约束】最大子代理深度={settings.max_subagent_depth}；最大并发={settings.max_concurrent_subagents}；"
+            f"单次运行最多子代理数={settings.max_subagents_per_run}；主 Agent 单轮最大步数={settings.main_agent_max_turns}（每个 turn）。",
+        ),
+        PromptSection("context.project_rules", 100, project_rules.strip() and f"【项目级规范（AGENTS.md / Rules）】\n{project_rules.strip()}"),
+        PromptSection("context.persistent_memory", 101, memory_context.strip() and f"【跨会话持久化记忆】\n{memory_context.strip()}"),
+        PromptSection("context.skills_catalog", 102, skills_catalog.strip() and f"【可用本机/工作区 Skills（按需加载索引）】\n{skills_catalog.strip()}"),
+    ]
+    return AgentHarness.compose_system_prompt(compose_prompt_sections(sections))
 
 
 def build_subagent_system_prompt(

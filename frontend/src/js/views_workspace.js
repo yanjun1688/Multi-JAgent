@@ -136,15 +136,15 @@
         <div class="tix-page">
           <div class="page-header">
             <div>
-              <h1>基准评测</h1>
-              <p>一键收集历史失败任务加入回归集，运行全量评测并可视化对比优化前后的成功率提升。</p>
+              <h1>工程回归评测</h1>
+              <p>本机确定性工程回归：安全拦截、工作区隔离、回滚/熔断与失败任务回放。它不是 SWE-bench / Terminal-Bench 这类模型能力基准；单次通过率只用于工程防回退。</p>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <button class="header-badge-btn" type="button" data-action="collect-failed-evals" ${state.analytics.collectingFailures ? 'disabled' : ''}>
                 ${icon('rotate', 14)} <span>${state.analytics.collectingFailures ? '收集中…' : `一键收集失败任务 (${evalCases.length})`}</span>
               </button>
               <button class="header-btn-primary" type="button" data-action="run-eval-suite" ${state.analytics.runningEval ? 'disabled' : ''}>
-                ${icon('activity', 14)} <span>${state.analytics.runningEval ? '评测运行中…' : '运行全量评测'}</span>
+                ${icon('activity', 14)} <span>${state.analytics.runningEval ? '评测运行中…' : '运行回归集'}</span>
               </button>
             </div>
           </div>
@@ -154,7 +154,7 @@
           <div class="analytics-two-col">
             <div class="tix-card" style="padding:14px;display:flex;flex-direction:column;gap:14px;">
               <div class="chart-head">
-                <strong>前后成功率对比</strong>
+                <strong>历次回归通过率对比</strong>
                 ${suiteDelta !== null ? `<span class="eval-delta-badge tix-mono ${suiteDelta >= 0 ? 'is-up' : 'is-down'}">${suiteDelta >= 0 ? '+' : ''}${suiteDelta.toFixed(1)}%</span>` : '<span class="subagent-meta">对比基线</span>'}
               </div>
 
@@ -177,7 +177,7 @@
 
               <div class="eval-bar-group" style="padding-top:8px;border-top:1px solid var(--tix-divider);">
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;">
-                  <strong>全量评测集总通过率</strong>
+                  <strong>回归集总通过率</strong>
                   <span class="tix-mono subagent-meta">${latestEval ? `${latestEval.passed_cases}/${latestEval.total_cases} 通过` : '待运行'}</span>
                 </div>
                 <div class="eval-bar-row">
@@ -195,7 +195,7 @@
 
             <div class="tix-card" style="padding:14px;">
               <div class="chart-head">
-                <strong>历次评测成功率趋势</strong>
+                <strong>历次回归通过率趋势</strong>
                 <span class="subagent-meta tix-mono">共 ${evals.length} 轮记录</span>
               </div>
               ${renderEvalComparisonSvg(evals)}
@@ -205,7 +205,7 @@
           <div class="tix-card" style="padding:14px;">
             <div class="chart-head" style="margin-bottom:8px;">
               <strong>已收集的失败回归用例 (${evalCases.length})</strong>
-              <span class="subagent-meta">点击「运行全量评测」时将自动与 6 项内置基准一同重跑验证</span>
+              <span class="subagent-meta">点击「运行回归集」时将自动与内置工程检查一同在隔离临时目录重跑</span>
             </div>
             ${evalCases.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
@@ -226,7 +226,7 @@
 
           <div class="tix-card" style="padding:14px;">
             <div class="chart-head">
-              <strong>最新全量评测明细（Eval Harness）</strong>
+              <strong>最新回归评测明细（Eval Harness）</strong>
               <span class="subagent-meta tix-mono">${latestEval ? `通过率 ${(latestEval.pass_rate * 100).toFixed(1)}% (${latestEval.passed_cases}/${latestEval.total_cases}) · 平均 ${latestEval.avg_duration_ms}ms` : '尚未运行评测'}</span>
             </div>
             ${latestEval ? `
@@ -622,7 +622,11 @@
       <div class="canvas-scroll">
         <div class="tix-page">
           <div class="page-header">
-            <div><h1>智能体名录</h1><p>内置 SubAgent 角色分工与当前会话中的协同调用状态。</p></div>
+            <div>
+              <h1>SubAgent 角色模板</h1>
+              <p>可派发的内置角色模板库。当前 run 实际创建的成员另见右侧「协同成员」页；下方计数只表示本次 run 已派发的实例数。</p>
+            </div>
+            ${run?.id && subs.length ? `<button class="file-chip" type="button" data-action="open-inspector-tab" data-tab="members">查看协同成员 (${subs.length}) →</button>` : ''}
           </div>
           <div class="agents-grid">
             ${profiles.map((p) => {
@@ -631,7 +635,7 @@
                 <article class="tix-card agent-profile-card">
                   <div style="display:flex;align-items:center;justify-content:space-between;">
                     <strong style="font-size:13.5px;">${escapeHtml(p.display_name || p.name)}</strong>
-                    <span class="subagent-meta">${escapeHtml(p.name)}${count ? ` · 本会话 ×${count}` : ''}</span>
+                    <span class="subagent-meta">${escapeHtml(p.name)}${count ? ` · 当前 run 已派发 ×${count}` : ''}</span>
                   </div>
                   <p style="margin:0;font-size:12px;color:var(--tix-text-secondary);line-height:1.55;">${escapeHtml(p.description)}</p>
                   <div class="chip-row">${(p.tools || []).slice(0, 6).map((t) => `<span class="file-chip">${escapeHtml(t)}</span>`).join('')}</div>

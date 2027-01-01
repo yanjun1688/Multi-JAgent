@@ -34,6 +34,7 @@
         const compTok = Number(d.completion_tokens) || 0;
         const cachedTok = Number(d.cached_tokens) || 0;
         const ctxWindow = Math.max(1, Number(d.context_window_tokens) || contextWindow);
+        const ctxThreshold = Number(d.context_threshold_tokens) || 0;
         const turnIndex = Math.max(1, Number(d.turn_index) || 1);
         const stepInTurn = Math.max(1, Number(d.step_in_turn ?? d.turn) || 1);
         const hitPct = promptTok > 0 ? Math.min(100, Math.max(0, (cachedTok / promptTok) * 100)) : 0;
@@ -54,6 +55,7 @@
           hitPct,
           ctxPct,
           ctxWindow,
+          ctxThreshold,
           durationMs: Number(d.duration_ms) || 0,
           tps: Number(d.throughput_tps) || 0,
           sysShare: (buckets.system || 0) / bTotal,
@@ -115,8 +117,10 @@
     }
 
     const mainPoints = allPoints.filter((p) => !p.isSubagent);
-    const activePoints = (state.chartScope === 'main' && mainPoints.length > 0) ? mainPoints : allPoints;
-    const points = activePoints.map((p) => ({ ...p, label: `T${p.turnIndex}·S${p.stepInTurn}` }));
+    const isMainScope = state.chartScope === 'main' && mainPoints.length > 0;
+    const activePoints = isMainScope ? mainPoints : allPoints;
+    const pointLabel = (p) => isMainScope ? `T${p.turnIndex}·S${p.stepInTurn}` : `#${p.idx}`;
+    const points = activePoints.map((p) => ({ ...p, label: pointLabel(p) }));
 
     const sumPromptAll = allPoints.reduce((s, p) => s + p.promptTok, 0);
     const sumCachedAll = allPoints.reduce((s, p) => s + p.cachedTok, 0);
@@ -132,6 +136,7 @@
     const sumCachedWarm = warmPoints.reduce((s, p) => s + p.cachedTok, 0);
     const warmCacheHitPct = sumPromptWarm > 0 ? (sumCachedWarm / sumPromptWarm) * 100 : cacheHitPct;
     const peakCtxPct = Math.max(0, ...points.map((p) => p.ctxPct));
+    const peakPoint = points.reduce((best, p) => (!best || p.ctxPct > best.ctxPct ? p : best), null);
     // Guard sub-50ms offline demo runs from showing unrealistic 100k+ t/s
     const avgTps = totalDurMs >= 50 ? (sumCompAll / (totalDurMs / 1000)) : 0;
 
@@ -154,14 +159,21 @@
     const spanMarkers = [];
     if (llmCalls.length && subs.length) {
       subs.forEach((sa, sIdx) => {
-        if (state.chartScope === 'main' && mainPoints.length > 0) {
+        let targetPoint = null;
+        if (isMainScope) {
           const saTs = Date.parse(sa.started_at || sa.created_at || '') || 0;
           let targetIdx = mainPoints.findIndex((mp) => (Date.parse(mp.ts || '') || 0) >= saTs);
           if (targetIdx < 0) targetIdx = mainPoints.length - 1;
-          spanMarkers.push({ index: targetIdx, label: `S${sIdx + 1}` });
+          targetPoint = mainPoints[targetIdx];
         } else {
-          const matchIdx = points.findIndex((p) => p.isSubagent && p.agent === sa.role);
-          if (matchIdx >= 0) spanMarkers.push({ index: matchIdx, label: `S${sIdx + 1}` });
+          targetPoint = points.find((p) => p.isSubagent && p.agentId === sa.id) || null;
+        }
+        if (targetPoint) {
+          spanMarkers.push({
+            label: `S${sIdx + 1}`,
+            role: sa.role || sa.agent_type || 'SubAgent',
+            at: pointLabel(targetPoint),
+          });
         }
       });
     }
@@ -181,6 +193,7 @@
       warmCacheHitPct,
       allCacheHitPct,
       peakCtxPct,
+      peakCtxLabel: peakPoint ? peakPoint.label : '',
       avgTps,
       totalDurMs,
       cacheBreaks,
@@ -232,7 +245,7 @@
           curY -= s.h;
           return `<rect x="${cx.toFixed(1)}" y="${curY.toFixed(1)}" width="${barW.toFixed(1)}" height="${s.h.toFixed(1)}" fill="${s.fill}" opacity="0.58" />`;
         }).join('');
-        return `<g><title>${escapeHtml(p.label)} · ${escapeHtml(p.agent)}\nPrompt: ${formatNumber(p.promptTok)} tok\nCached: ${formatNumber(p.cachedTok)} tok (${p.hitPct.toFixed(1)}%)\n耗时: ${p.durationMs}ms</title>${rects}</g>`;
+        return `<g><title>${escapeHtml(p.label)} · ${escapeHtml(p.agent)}\nContext: ${p.ctxPct.toFixed(1)}% · ${formatNumber(p.promptTok)} / ${formatNumber(p.ctxWindow)} tok${p.ctxThreshold ? ` · 阈值 ${formatNumber(p.ctxThreshold)} tok` : ''}\nCached: ${formatNumber(p.cachedTok)} tok (${p.hitPct.toFixed(1)}%)\n耗时: ${p.durationMs}ms</title>${rects}</g>`;
       }).join('') : '';
 
       return `
@@ -266,15 +279,9 @@
     }
 
     const bot = h - padB;
-    const markers = metrics.spanMarkers.slice(0, 5).map((m) => {
-      const mx = xAt(m.index);
-      return `<text x="${mx.toFixed(1)}" y="${padT - 3}" text-anchor="middle" fill="var(--tix-warning)" font-size="9" class="tix-mono">⚡${escapeHtml(m.label)}</text>`;
-    }).join('');
-
     return `
       <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" aria-label="上下文压力与缓存命中融合图">
         ${renderTrack(padT, bot, true, true, true)}
-        ${markers}
         <text x="${padL - 4}" y="${padT + 6}" text-anchor="end" fill="var(--tix-chart-label)" font-size="9" class="tix-mono">${maxCtxAxis}%</text>
         <text x="${padL - 4}" y="${(padT + bot) / 2 + 3}" text-anchor="end" fill="var(--tix-chart-label)" font-size="9" class="tix-mono">${Math.round(maxCtxAxis / 2)}%</text>
         <text x="${padL - 4}" y="${bot}" text-anchor="end" fill="var(--tix-chart-label)" font-size="9" class="tix-mono">0%</text>
@@ -341,12 +348,13 @@
           </div>
 
           <div class="traj-legend-row tix-mono">
-            <span><i class="legend-dot" style="background:var(--tix-warning);"></i>Context 峰值 ${metrics.peakCtxPct.toFixed(1)}%</span>
+            <span><i class="legend-dot" style="background:var(--tix-warning);"></i>Context 峰值 ${metrics.peakCtxPct.toFixed(1)}%${metrics.peakCtxLabel ? ` @${escapeHtml(metrics.peakCtxLabel)}` : ''}</span>
             <span><i class="legend-dot" style="background:var(--tix-info);"></i>Cache hit ${metrics.hasRealLlm ? `${metrics.cacheHitPct.toFixed(1)}%` : '--'}</span>
-            <span>Sub-agent ${metrics.spanCount} spans</span>
+            <span>协同成员 ${metrics.spanCount} 个</span>
           </div>
 
           ${renderContextCacheSvg(run, metrics, state)}
+          ${metrics.spanMarkers.length ? `<div class="subagent-meta tix-mono" style="margin:0 0 6px;">启动位置：${metrics.spanMarkers.map((m) => `<span title="${escapeHtml(m.role)}">${escapeHtml(m.label)} @ ${escapeHtml(m.at)}</span>`).join(' · ')}</div>` : ''}
 
           <div class="traj-bucket-row">
             <span><i class="bucket-sq" style="background:var(--tix-text-tertiary);"></i>System</span>
@@ -402,7 +410,7 @@
     } else if (state.inspectorTab === 'members') {
       body = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span class="subagent-meta">${filterPersona ? `已筛选：${filterPersona.name} (${filterPersona.role})` : `共 ${filteredSubs.length} 个 SubAgent 实例`}</span>
+          <span class="subagent-meta">${filterPersona ? `已筛选：${filterPersona.name} (${filterPersona.role})` : `共 ${filteredSubs.length} 个协同成员（SubAgent 实例）`}</span>
           ${filterPersona ? '<button class="file-chip" type="button" data-action="clear-agent-filter">查看全部</button>' : ''}
         </div>
         ${filteredSubs.length ? filteredSubs.map((sa) => {
@@ -412,7 +420,7 @@
               <header class="subagent-card-head">
                 <div>
                   <h3>${escapeHtml(sa.role)}</h3>
-        <div class="subagent-meta">${escapeHtml(sa.agent_type)} · ${sa.turns || 0} 步 · ${formatCompactTokens(tok)}</div>
+        <div class="subagent-meta">模板 ${escapeHtml(sa.agent_type)} · ${sa.turns || 0} 步 · ${formatCompactTokens(tok)}</div>
                 </div>
                 <span class="status-tag"><span class="status-dot dot-${escapeHtml(sa.status)}"></span><span>${escapeHtml(STATUS_LABEL[sa.status] || sa.status)}</span></span>
               </header>

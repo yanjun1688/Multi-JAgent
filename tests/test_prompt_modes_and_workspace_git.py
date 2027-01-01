@@ -9,6 +9,7 @@ from multijagent.models import TaskBrief
 from multijagent.service import RunService
 from multijagent.storage import Workspace
 from multijagent.subagents.profiles import SubAgentRegistry, build_main_agent_system_prompt
+from multijagent.subagents.prompt_layers import PromptSection, compose_prompt_sections
 from multijagent.subagents.runtime import SubAgentOrchestrator
 from multijagent.tools.git_ops import git_status_and_diff
 
@@ -37,6 +38,18 @@ def test_plain_qa_prompt_does_not_force_files_or_subagents(make_settings, tmp_pa
     assert "先判断任务类型" in user_prompt
     assert "不要为了使用工具而创建文件" in user_prompt
     assert "只有确实需要交付文件" in user_prompt
+
+
+def test_prompt_layers_are_ordered_and_removable() -> None:
+    rendered = compose_prompt_sections(
+        [
+            PromptSection("delivery", 30, "DELIVERY"),
+            PromptSection("identity", 0, "IDENTITY"),
+            PromptSection("empty-rule", 10, "   "),
+            PromptSection("task-routing", 20, "ROUTING"),
+        ]
+    )
+    assert rendered == "IDENTITY\n\nROUTING\n\nDELIVERY"
 
 
 def test_default_run_workspace_does_not_inherit_control_repo_git_status(make_settings, tmp_path: Path) -> None:
