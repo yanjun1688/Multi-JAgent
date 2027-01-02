@@ -19,5 +19,7 @@ import './js/constants.js';
 import './js/ui_sync.js';
 import './js/inspector.js';
 import './js/views_workspace.js';
+import './js/users_api.js';
+import './js/users_render.js';
 import './js/users.js';
 import './app.js';
