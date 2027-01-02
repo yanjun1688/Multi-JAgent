@@ -17,7 +17,11 @@
  */
 import './js/constants.js';
 import './js/ui_sync.js';
+import './js/inspector_metrics.js';
+import './js/inspector_chart.js';
 import './js/inspector.js';
+import './js/views_billing_evals.js';
+import './js/views_project_ext.js';
 import './js/views_workspace.js';
 import './js/users_api.js';
 import './js/users_render.js';

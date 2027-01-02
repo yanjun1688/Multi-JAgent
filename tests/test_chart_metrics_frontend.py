@@ -22,12 +22,15 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "frontend" / "scripts" / "check-chart-metrics.mjs"
 INSPECTOR_JS = REPO_ROOT / "frontend" / "src" / "js" / "inspector.js"
+INSPECTOR_METRICS_JS = REPO_ROOT / "frontend" / "src" / "js" / "inspector_metrics.js"
+INSPECTOR_CHART_JS = REPO_ROOT / "frontend" / "src" / "js" / "inspector_chart.js"
 
 
 @pytest.fixture(scope="module")
 def inspector_source() -> str:
+    parts = [p for p in (INSPECTOR_METRICS_JS, INSPECTOR_CHART_JS, INSPECTOR_JS) if p.is_file()]
     assert INSPECTOR_JS.is_file(), f"未找到 {INSPECTOR_JS}"
-    return INSPECTOR_JS.read_text(encoding="utf-8", errors="replace")
+    return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in parts)
 
 
 def test_node_script_exists() -> None:

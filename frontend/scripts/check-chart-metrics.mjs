@@ -202,6 +202,8 @@ const FUSED_TRACKS = [[18, 108]];
 
 globalThis.window = {};
 await import('../src/js/constants.js');
+await import('../src/js/inspector_metrics.js');
+await import('../src/js/inspector_chart.js');
 await import('../src/js/inspector.js');
 const { computeTrajectoryMetrics, renderContextCacheSvg } = globalThis.window.MJ.inspector;
 
