@@ -133,6 +133,16 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         ["name"],
     ),
+    "read_spilled_output": _tool(
+        "read_spilled_output",
+        "按 offset/limit 分段读取被 SpillStore 溢出落盘的超大工具输出全文。",
+        {
+            "spill_id": {"type": "string", "description": "工具截断提示中给出的 spill_id"},
+            "offset": {"type": "integer", "minimum": 0, "description": "起始字符偏移，默认 0"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 32000, "description": "读取字符数，默认 8000，最大 32000"},
+        },
+        ["spill_id"],
+    ),
     "list_skills": _tool(
         "list_skills",
         "列出可用的本机与工作区 Skills 摘要（仅名称、来源、简介与参考文件列表，不加载正文）。",

@@ -22,6 +22,7 @@ from ...storage import ArtifactStore, Workspace
 from ...tools.deployment import DeploymentManager
 from ...tools.git_ops import WorktreeManager, is_git_repo
 from ...tools.testing import TestRunner
+from ..context_event_log import ContextEventLog
 from ..context_mgmt import ContextMeter, ContextPolicy
 from ..profiles import (
     SUBAGENT_ORCHESTRATION_TOOLS,
@@ -29,6 +30,7 @@ from ..profiles import (
     WORKSPACE_WRITE_TOOLS,
     SubAgentRegistry,
 )
+from ..spill_store import SpillStore
 from ..telemetry import _estimate_context_buckets
 from .bg_context_mixin import BgContextMixin
 from .loop_mixin import RunLoopMixin
@@ -113,6 +115,10 @@ class SubAgentRuntime(BgContextMixin, UsageBudgetMixin, SubAgentPoolMixin, RunLo
             if p.name.split("_", 1)[0].isdigit()
         ]
         self._compaction_seq = max(existing_compactions, default=0)
+        self._context_events_dir = (Path(self.settings.runs_dir) / self.run_id / "runtime" / "context_events").resolve()
+        self._context_events_dir.mkdir(parents=True, exist_ok=True)
+        self._context_logs: dict[str, ContextEventLog] = {}
+        self.spill_store = SpillStore((Path(self.settings.runs_dir) / self.run_id / "runtime" / "spills").resolve())
         self.checkpoints = CheckpointManager(Path(self.settings.runs_dir) / self.run_id / "runtime" / "checkpoints")
         self.approvals = ApprovalManager(
             enabled=bool(self.settings.require_approval),
@@ -202,6 +208,15 @@ class SubAgentRuntime(BgContextMixin, UsageBudgetMixin, SubAgentPoolMixin, RunLo
                 return fn()
 
         return self._executor.submit(_wrapped)
+
+    def get_context_event_log(self, agent_id: str) -> ContextEventLog:
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(agent_id or "agent"))[:80] or "agent"
+        with self._lock:
+            log = self._context_logs.get(safe)
+            if log is None:
+                log = ContextEventLog(self._context_events_dir / f"{safe}.jsonl")
+                self._context_logs[safe] = log
+            return log
 
     def _post_notification(self, notification: TaskNotification) -> None:
         self._mailbox.post(notification)

@@ -21,6 +21,7 @@ from ...tools.exec_core import allowlist_from_env, allowlist_violation
 from ..context_mgmt import (
     apply_summary,
     build_summary_request,
+    checkpoint_content,
     prune_tool_results,
     select_overflow_cut,
     select_summary_cut,
@@ -429,6 +430,19 @@ class BgContextMixin:
         is_subagent: bool,
     ) -> dict[str, Any]:
         """DSH-style checkpoint: replay the prefix, ask the same model for a summary, replace old span."""
+        event_log = self.get_context_event_log(agent_id)
+        event_log.sync_messages(messages)
+        compaction_id = f"cmp-{uuid.uuid4().hex[:8]}"
+        event_log.append(
+            "compaction/start",
+            {
+                "compaction_id": compaction_id,
+                "reason": reason,
+                "before_tokens": before_tokens,
+                "cut_index": cut,
+                "mode": "in_history",
+            },
+        )
         shadowed = [dict(message) for message in messages[1:cut]]
         before_chars = sum(len(json.dumps(message, ensure_ascii=False)) for message in messages)
         model_name = str(getattr(provider, "model", self.settings.model))
@@ -440,6 +454,15 @@ class BgContextMixin:
             raise
         except Exception as exc:  # noqa: BLE001
             error_text = f"{type(exc).__name__}: {exc}"[:600]
+            event_log.append(
+                "compaction/end",
+                {
+                    "compaction_id": compaction_id,
+                    "ok": False,
+                    "before_tokens": before_tokens,
+                    "error": error_text,
+                },
+            )
             self._emit_raw(
                 "context_compacted",
                 f"{agent_label} 上下文摘要失败，保留原上下文：{error_text}",
@@ -458,6 +481,15 @@ class BgContextMixin:
         summary = str(response.content or "").strip()
         if not summary:
             error_text = "摘要模型未返回文本"
+            event_log.append(
+                "compaction/end",
+                {
+                    "compaction_id": compaction_id,
+                    "ok": False,
+                    "before_tokens": before_tokens,
+                    "error": error_text,
+                },
+            )
             self._emit_raw(
                 "context_compacted",
                 f"{agent_label} 上下文摘要失败：{error_text}",
@@ -470,6 +502,15 @@ class BgContextMixin:
         after_tokens = self._context_meter.measure(agent_id, candidate, tools).tokens
         if after_tokens >= before_tokens:
             error_text = "摘要未缩短上下文（缩减验证未通过），未替换"
+            event_log.append(
+                "compaction/end",
+                {
+                    "compaction_id": compaction_id,
+                    "ok": False,
+                    "before_tokens": before_tokens,
+                    "error": error_text,
+                },
+            )
             self._emit_raw(
                 "context_compacted",
                 f"{agent_label} 上下文摘要失败：{error_text}",
@@ -501,10 +542,33 @@ class BgContextMixin:
                 "after_chars": after_chars,
             }
         )
-        messages[:] = candidate
+        checkpoint_msg = {"role": "user", "content": checkpoint_content(summary)}
+        event_log.append(
+            "compaction/summary",
+            {
+                "compaction_id": compaction_id,
+                "reason": reason,
+                "cut_index": cut,
+                "summary": summary,
+                "summary_model": model_name,
+                "usage": usage,
+            },
+            surface_op={"op": "replace", "span": [1, cut], "messages": [checkpoint_msg]},
+        )
+        event_log.append(
+            "compaction/end",
+            {
+                "compaction_id": compaction_id,
+                "ok": True,
+                "before_tokens": before_tokens,
+                "after_tokens": after_tokens,
+            },
+        )
+        messages[:] = event_log.replay_surface()
         try:
             # 防虚报第一层：压缩后用结构化任务账本重新注入未完成任务，避免长任务遗忘待办。
             apply_task_reminder(self.db, self.run_id, messages)
+            event_log.sync_messages(messages)
         except Exception:  # noqa: BLE001 - 提醒失败绝不能影响压缩主流程
             pass
         self._context_meter.invalidate(agent_id)
@@ -547,11 +611,23 @@ class BgContextMixin:
         measurement = self._context_meter.measure(agent_id, messages, tools)
         if measurement.tokens < measurement.threshold_tokens:
             return
+        event_log = self.get_context_event_log(agent_id)
+        event_log.sync_messages(messages)
         before_tokens = measurement.tokens
         pruned = prune_tool_results(messages, policy)
         if pruned:
+            cmp_id = f"cmp-prune-{uuid.uuid4().hex[:6]}"
+            event_log.append("compaction/start", {"compaction_id": cmp_id, "reason": "tool_prune", "before_tokens": before_tokens})
+            for rec in pruned:
+                idx = int(rec["index"])
+                event_log.append(
+                    "compaction/summary",
+                    {"compaction_id": cmp_id, "reason": "tool_prune", "index": idx},
+                    surface_op={"op": "replace_at", "index": idx, "message": dict(messages[idx])},
+                )
             self._context_meter.invalidate(agent_id)
             after_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+            event_log.append("compaction/end", {"compaction_id": cmp_id, "ok": True, "before_tokens": before_tokens, "after_tokens": after_tokens})
             archive_path = self._write_compaction_archive(
                 {
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -619,11 +695,23 @@ class BgContextMixin:
         if not policy.enabled:
             return False
         before_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+        event_log = self.get_context_event_log(agent_id)
+        event_log.sync_messages(messages)
         changed = False
         pruned = prune_tool_results(messages, policy)
         if pruned:
+            cmp_id = f"cmp-prune-{uuid.uuid4().hex[:6]}"
+            event_log.append("compaction/start", {"compaction_id": cmp_id, "reason": "overflow_tool_prune", "before_tokens": before_tokens})
+            for rec in pruned:
+                idx = int(rec["index"])
+                event_log.append(
+                    "compaction/summary",
+                    {"compaction_id": cmp_id, "reason": "overflow_tool_prune", "index": idx},
+                    surface_op={"op": "replace_at", "index": idx, "message": dict(messages[idx])},
+                )
             self._context_meter.invalidate(agent_id)
             after_tokens = self._context_meter.measure(agent_id, messages, tools).tokens
+            event_log.append("compaction/end", {"compaction_id": cmp_id, "ok": True, "before_tokens": before_tokens, "after_tokens": after_tokens})
             archive_path = self._write_compaction_archive(
                 {
                     "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

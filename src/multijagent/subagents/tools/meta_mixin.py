@@ -39,6 +39,12 @@ class MetaToolsMixin:
             max_chars = int(args.get("max_chars") or 24_000)
             return load_skill_content(skills, skill_name, reference=reference, max_chars=max_chars), None
 
+        if name == "read_spilled_output":
+            spill_id = _require_str(args, "spill_id")
+            offset = int(args.get("offset") or 0)
+            limit = int(args.get("limit") or 8_000)
+            return self.runtime.spill_store.read(spill_id, offset=offset, limit=limit), None
+
 
         if name == "save_memory":
             content = _require_str(args, "content")

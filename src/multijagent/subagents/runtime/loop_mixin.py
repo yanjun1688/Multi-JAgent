@@ -14,10 +14,7 @@ from ... import tracing
 from ...errors import RunCancelled
 from ...providers import ContextWindowExceeded, LLMProvider, estimate_call_cost
 from ...providers.base import StreamCancelled
-from ..compaction import (
-    _assistant_message,
-    _serialize_tool_result,
-)
+from ..compaction import _assistant_message
 from ..harness import MAX_CONSECUTIVE_HARNESS_BLOCKS
 from ..profiles import (
     WORKSPACE_READ_TOOLS,
@@ -62,6 +59,8 @@ class RunLoopMixin:
         repeat_turn_streak = 0
         turn_index = self._next_turn_index(agent_id)
         steps_done = 0
+        event_log = self.get_context_event_log(agent_id)
+        event_log.sync_messages(messages)
 
         for _step_index in range(max_turns):
             if self._is_run_cancelled():
@@ -124,8 +123,9 @@ class RunLoopMixin:
                     }
                 )
 
-            # DSH-style context management: token-metered pressure → tool-result
-            # pruning → summary checkpoint for the oldest balanced span.
+            # DSH-style context management: sync append-only log -> token-metered pressure ->
+            # tool-result pruning -> In-History summary checkpoint for the oldest balanced span.
+            event_log.sync_messages(messages)
             self._prepare_context_before_call(
                 agent_id=agent_id,
                 agent_label=agent_label,
@@ -434,12 +434,39 @@ class RunLoopMixin:
 
                 if terminal is not None and terminal_result is None:
                     terminal_result = terminal
+                raw_json = json.dumps(content, ensure_ascii=False, default=str)
+                spill_res = self.spill_store.maybe_spill(
+                    raw_json,
+                    tool_name=call.name,
+                    tool_call_id=call.id,
+                )
+                if spill_res.spilled:
+                    event_log.append(
+                        "spill/stored",
+                        {
+                            "spill_id": spill_res.spill_id,
+                            "tool_name": call.name,
+                            "tool_call_id": call.id,
+                            "original_chars": spill_res.original_chars,
+                            "path": spill_res.path,
+                        },
+                    )
+                    self._emit_raw(
+                        "tool_output_spilled",
+                        f"工具 `{call.name}` 输出过长（{spill_res.original_chars} 字符），已溢出落盘（{spill_res.spill_id}）",
+                        agent_id,
+                        {
+                            "spill_id": spill_res.spill_id,
+                            "tool_name": call.name,
+                            "original_chars": spill_res.original_chars,
+                        },
+                    )
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call.id,
                         "name": call.name,
-                        "content": _serialize_tool_result(content),
+                        "content": spill_res.text,
                     }
                 )
                 if consecutive_harness_blocks >= MAX_CONSECUTIVE_HARNESS_BLOCKS:

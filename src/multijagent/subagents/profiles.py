@@ -25,6 +25,7 @@ WORKSPACE_READ_TOOLS: tuple[str, ...] = (
     "git_status",
     "git_diff",
     "read_memory",
+    "read_spilled_output",
 )
 
 WORKSPACE_WRITE_TOOLS: tuple[str, ...] = (
