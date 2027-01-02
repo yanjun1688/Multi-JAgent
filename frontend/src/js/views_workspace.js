@@ -32,8 +32,8 @@
               </div>
               <div class="tix-card stat-mini">
                 <span class="stat-mini-label">累计消耗与缓存节省</span>
-                <span class="stat-mini-val tix-mono">¥${Number(u.total_cost_cny || 0).toFixed(3)}</span>
-                <span class="stat-mini-sub">$${Number(u.total_cost_usd || 0).toFixed(4)} · 省 $${Number(u.total_cached_savings_usd || 0).toFixed(4)}</span>
+                <span class="stat-mini-val tix-mono">¥${Number(u.total_cost_cny || 0).toFixed(4)}</span>
+                <span class="stat-mini-sub">缓存节省 ¥${Number(u.total_cached_savings_cny ?? (u.total_cached_savings_usd || 0) * 7.25).toFixed(4)}（人民币计费）</span>
               </div>
               <div class="tix-card stat-mini">
                 <span class="stat-mini-label">全局缓存命中率</span>

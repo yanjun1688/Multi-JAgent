@@ -14,10 +14,26 @@
   const STATUS_LABEL = {
     queued: '排队中',
     running: '执行中',
+    awaiting_plan: '待批准计划',
     completed: '已完成',
     failed: '失败',
     interrupted: '已中断',
     cancelled: '已熔断',
+  };
+
+  // Sprint 1：任务账本状态标签（GET /api/runs/{id}/tasks 的 status 枚举）
+  const TASK_STATUS_LABEL = {
+    pending: '待办',
+    in_progress: '进行中',
+    done: '已完成',
+    blocked: '阻塞',
+  };
+
+  // Sprint 1：三态策略引擎判定标签（policy_decision 事件的 decision 字段）
+  const POLICY_DECISION_LABEL = {
+    allow: '放行',
+    ask: '需审批',
+    deny: '拦截',
   };
 
   const EVENT_LABELS = {
@@ -46,7 +62,21 @@
     subagent_resumed: '子代理恢复',
     run_failed: '运行失败',
     run_completed: '交付完成',
+    plan_submitted: '计划待批',
+    plan_approved: '批准计划',
+    plan_revision_requested: '修改计划',
+    steering_received: '实时纠偏',
+    steering_applied: '纠偏生效',
+    doom_loop_triggered: '空转熔断',
+    policy_decision: '策略判定',
+    completion_gate_blocked: '完成门禁拦截',
   };
+
+  const PACE_MODES = [
+    { id: 'fast', label: '极速', desc: '单代理直办 · 最多 16 轮 · 省钱高效' },
+    { id: 'standard', label: '标准', desc: '最多 6 个子代理 · 主 32 轮 / 子 24 轮 · 均衡可控' },
+    { id: 'deep', label: '深度', desc: '最多 12 个子代理 · 主 50 轮 / 子 36 轮 · 深度闭环' },
+  ];
 
   const PERMISSION_MODES = [
     { id: 'read_only', label: '仅可查看', desc: '只读分析工作区，禁止修改文件与执行命令', icon: 'shieldCheck' },
@@ -164,8 +194,11 @@
   window.MJ.constants = {
     PERSONAS,
     STATUS_LABEL,
+    TASK_STATUS_LABEL,
+    POLICY_DECISION_LABEL,
     EVENT_LABELS,
     PERMISSION_MODES,
+    PACE_MODES,
     ICONS,
     IS_MAC,
     KBD_SEARCH,

@@ -32,6 +32,32 @@ def _loads(raw: str | None, default: Any) -> Any:
         return default
 
 
+def _policy_rows_to_items(rows: Any) -> list[dict[str, Any]]:
+    """把 ``policy_decision`` 事件的 ``data_json`` 行聚合成 ``[{rule_id, decision, count}]``。
+
+    纯 Python 侧解析，不依赖 SQLite JSON1 扩展。
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for row in rows or ():
+        try:
+            raw = row["data_json"]
+        except (KeyError, IndexError, TypeError):
+            continue
+        data = _loads(raw, {})
+        if not isinstance(data, dict):
+            continue
+        rule_id = str(data.get("rule_id") or "unknown")
+        decision = str(data.get("decision") or "unknown")
+        key = (rule_id, decision)
+        counts[key] = counts.get(key, 0) + 1
+    items = [
+        {"rule_id": rule_id, "decision": decision, "count": count}
+        for (rule_id, decision), count in counts.items()
+    ]
+    items.sort(key=lambda item: (-int(item["count"]), str(item["rule_id"]), str(item["decision"])))
+    return items
+
+
 def _pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -55,6 +81,19 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+_RUN_PUBLIC_COLS = (
+    "id, title, task_json, provider, model, status, current_stage, error, "
+    "final_response, messages_json, workspace_path, permission_mode, created_at, "
+    "started_at, updated_at, finished_at, input_tokens, output_tokens, "
+    "cancel_requested, owner_id, department, meta_json"
+)
+_SUBAGENT_PUBLIC_COLS = (
+    "id, run_id, parent_id, agent_type, role, task, write_scope_json, depth, "
+    "status, summary, reply, files_changed_json, artifacts_json, turns, "
+    "input_tokens, output_tokens, error, created_at, started_at, finished_at"
+)
 
 
 def _artifact_public(row: sqlite3.Row) -> dict[str, Any]:
@@ -83,6 +122,17 @@ def _event_public(row: sqlite3.Row) -> dict[str, Any]:
         "agent": row["agent"],
         "message": row["message"],
         "data": _loads(row["data_json"], {}),
+    }
+
+
+def _lifecycle_public(row: sqlite3.Row) -> dict[str, Any]:
+    """Row -> lifecycle payload shared by ``get_run_lifecycle`` / ``get_stream_snapshot``."""
+    return {
+        "id": row["id"],
+        "status": row["status"],
+        "current_stage": row["current_stage"],
+        "updated_at": row["updated_at"],
+        "cancel_requested": bool(row["cancel_requested"]),
     }
 
 
@@ -222,6 +272,10 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA temp_store = MEMORY")
         self._conn.execute("PRAGMA cache_size = -16000")
+        try:
+            self._conn.execute("PRAGMA mmap_size = 268435456")
+        except sqlite3.Error:
+            pass
         self._finalizer = weakref.finalize(self, self._close_conn, self._conn)
         self._initialize()
 
@@ -314,6 +368,37 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id, stage_id);
                 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
 
+                -- 每次 LLM 调用的 usage 账本（成本归因 / Prometheus 指标的唯一事实来源）。
+                -- 故意不加 FOREIGN KEY：旧库与 DELETE 顺序都不该因账本行而失败。
+                CREATE TABLE IF NOT EXISTS llm_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    event_id INTEGER,
+                    agent_id TEXT,
+                    is_subagent INTEGER NOT NULL DEFAULT 0,
+                    kind TEXT NOT NULL DEFAULT 'turn',
+                    step INTEGER NOT NULL DEFAULT 0,
+                    turn INTEGER NOT NULL DEFAULT 0,
+                    turn_index INTEGER NOT NULL DEFAULT 0,
+                    provider TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    cached_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0,
+                    cost_cny REAL NOT NULL DEFAULT 0,
+                    cached_savings_usd REAL NOT NULL DEFAULT 0,
+                    usage_source TEXT NOT NULL DEFAULT 'provider',
+                    ts TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_llm_calls_run ON llm_calls(run_id, id);
+                CREATE INDEX IF NOT EXISTS idx_llm_calls_model_ts ON llm_calls(model, ts);
+
                 -- Append-only user/assistant transcript. ``runs.messages_json`` is the
                 -- rolling LLM context and is rewritten by compaction; it must never be
                 -- used as the visible conversation history.
@@ -370,15 +455,33 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_subagents_run_status ON subagents(run_id, status);
                 CREATE INDEX IF NOT EXISTS idx_subagent_messages_run ON subagent_messages(run_id, subagent_id, id);
 
+                -- MEM-01/02/03：SQLite 单一事实源 + 轻量索引。
+                -- ``last_used_at`` / ``use_count`` 只由 touch_memory 维护，永远不改
+                -- ``updated_at``，从而保证 build_memory_index 的排序前缀稳定（KV-cache）。
                 CREATE TABLE IF NOT EXISTS memories (
                     id TEXT PRIMARY KEY,
                     scope TEXT NOT NULL,
                     category TEXT NOT NULL DEFAULT 'general',
                     content TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    last_used_at TEXT,
+                    use_count INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, updated_at DESC);
+
+                -- PLAT-01 存储层：工具调用幂等键（同 key 不覆盖，命中只累加 hit_count）。
+                CREATE TABLE IF NOT EXISTS tool_idempotency (
+                    idempotency_key TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    tool TEXT NOT NULL,
+                    args_hash TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    last_hit_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_tool_idempotency_run ON tool_idempotency(run_id);
 
                 CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
@@ -415,6 +518,26 @@ class Database:
                 );
                 """
             )
+            # 防虚报第一层：结构化任务账本（Layer 1 / Task Ledger）。
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS run_tasks (
+                    id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    acceptance_criteria TEXT NOT NULL DEFAULT '',
+                    evidence TEXT NOT NULL DEFAULT '',
+                    blocked_reason TEXT NOT NULL DEFAULT '',
+                    position INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_run_tasks_run ON run_tasks(run_id, position, created_at)"
+            )
             # Additive, idempotent migration for databases created before v2.0 / subagent mode.
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
             if "cancel_requested" not in columns:
@@ -431,6 +554,19 @@ class Database:
                 conn.execute("ALTER TABLE runs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
             if "department" not in columns:
                 conn.execute("ALTER TABLE runs ADD COLUMN department TEXT NOT NULL DEFAULT '研发部'")
+            # 自我迭代：usage 账本聚合列（缓存命中 token / 成本 / 同步时间戳）。
+            if "cached_tokens" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
+            if "cost_usd" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0")
+            if "usage_synced_at" not in columns:
+                conn.execute("ALTER TABLE runs ADD COLUMN usage_synced_at TEXT")
+            # MEM-01/03：旧库 memories 表平滑升级（缺列补列，重复执行幂等）。
+            memory_columns = {row["name"] for row in conn.execute("PRAGMA table_info(memories)").fetchall()}
+            if "last_used_at" not in memory_columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN last_used_at TEXT")
+            if "use_count" not in memory_columns:
+                conn.execute("ALTER TABLE memories ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0")
             # 用户模块（P3）幂等建表 / 旧 7 列 users 表平滑升级。
             from .users.models import ensure_user_schema
 
@@ -446,13 +582,14 @@ class Database:
         model: str,
         workspace_path: str,
         permission_mode: str = "workspace_write",
+        worker_pid: int | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO runs (id, title, task_json, provider, model, status, workspace_path, permission_mode, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)
+                INSERT INTO runs (id, title, task_json, provider, model, status, workspace_path, permission_mode, worker_pid, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -462,6 +599,7 @@ class Database:
                     model,
                     workspace_path,
                     permission_mode,
+                    worker_pid,
                     now,
                     now,
                 ),
@@ -495,7 +633,7 @@ class Database:
 
     def get_run(self, run_id: str, *, include_events: bool = True) -> dict[str, Any] | None:
         with self._read() as conn:
-            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            row = conn.execute(f"SELECT {_RUN_PUBLIC_COLS} FROM runs WHERE id = ?", (run_id,)).fetchone()
             if row is None:
                 return None
             run = self._run_public(row)
@@ -516,16 +654,14 @@ class Database:
             ).fetchall()
             run["artifacts"] = [_artifact_public(item) for item in latest_artifacts]
             subagents = conn.execute(
-                "SELECT * FROM subagents WHERE run_id = ? ORDER BY created_at, id", (run_id,)
+                f"SELECT {_SUBAGENT_PUBLIC_COLS} FROM subagents WHERE run_id = ? ORDER BY created_at, id",
+                (run_id,),
             ).fetchall()
             run["subagents"] = [_subagent_public(item) for item in subagents]
             subagent_msgs = conn.execute(
                 "SELECT * FROM subagent_messages WHERE run_id = ? ORDER BY id", (run_id,)
             ).fetchall()
             run["subagent_messages"] = [_subagent_message_public(item) for item in subagent_msgs]
-            run["event_count"] = conn.execute(
-                "SELECT COUNT(*) FROM events WHERE run_id = ?", (run_id,)
-            ).fetchone()[0]
             events = []
             if include_events:
                 events = [
@@ -534,8 +670,12 @@ class Database:
                         "SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,)
                     ).fetchall()
                 ]
+                run["event_count"] = len(events)
                 followup_events = [e for e in events if e.get("type") == "run_followup_queued"]
             else:
+                run["event_count"] = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE run_id = ?", (run_id,)
+                ).fetchone()[0]
                 followup_events = [
                     _event_public(item)
                     for item in conn.execute(
@@ -659,6 +799,43 @@ class Database:
                 return None
         return self.get_run(run_id)
 
+    def update_run_meta(self, run_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        with self._connect() as conn:
+            row = conn.execute("SELECT meta_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+            current = _loads(row["meta_json"], {}) if row is not None else {}
+            if not isinstance(current, dict):
+                current = {}
+            merged = {**current, **patch}
+            conn.execute(
+                "UPDATE runs SET meta_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(merged, ensure_ascii=False), now, run_id),
+            )
+        return merged
+
+    def set_run_awaiting_plan(self, run_id: str, plan: dict[str, Any], summary_md: str) -> None:
+        now = utc_now()
+        with self._connect() as conn:
+            row = conn.execute("SELECT meta_json FROM runs WHERE id = ?", (run_id,)).fetchone()
+            current = _loads(row["meta_json"], {}) if row is not None else {}
+            if not isinstance(current, dict):
+                current = {}
+            merged = {
+                **current,
+                "plan": plan,
+                "plan_status": "awaiting_approval",
+                "plan_approved": False,
+            }
+            conn.execute(
+                """
+                UPDATE runs SET status = 'awaiting_plan', current_stage = 'plan-review',
+                                final_response = ?, meta_json = ?, worker_pid = NULL,
+                                error = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (summary_md, json.dumps(merged, ensure_ascii=False), now, run_id),
+            )
+
     def save_run_messages(self, run_id: str, messages: list[dict[str, Any]]) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -750,6 +927,18 @@ class Database:
                 """,
                 (status, error, now, now, run_id),
             )
+            if status in {"failed", "cancelled", "interrupted"}:
+                sa_status = status if status in {"cancelled", "interrupted"} else "failed"
+                conn.execute(
+                    """
+                    UPDATE subagents
+                    SET status = ?,
+                        finished_at = COALESCE(finished_at, ?),
+                        error = COALESCE(error, ?)
+                    WHERE run_id = ? AND status IN ('queued', 'running', 'waiting')
+                    """,
+                    (sa_status, now, error or f"run_{status}", run_id),
+                )
 
     def set_worker_pid(self, run_id: str, pid: int) -> None:
         with self._connect() as conn:
@@ -758,12 +947,36 @@ class Database:
                 (int(pid), utc_now(), run_id),
             )
 
+    def get_worker_pid(self, run_id: str) -> int | None:
+        """Return the recorded owner pid for a run, or None when unowned."""
+        with self._read() as conn:
+            row = conn.execute("SELECT worker_pid FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None or row["worker_pid"] is None:
+                return None
+            return int(row["worker_pid"])
+
     def worker_alive(self, run_id: str) -> bool:
         with self._connect() as conn:
             row = conn.execute("SELECT worker_pid FROM runs WHERE id = ?", (run_id,)).fetchone()
             if row is None or row["worker_pid"] is None:
                 return False
             return _pid_alive(int(row["worker_pid"]))
+
+    def get_run_cost_usd(self, run_id: str) -> float:
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT data_json FROM events WHERE run_id = ? AND type = 'llm_call'",
+                (run_id,),
+            ).fetchall()
+        total = 0.0
+        for row in rows:
+            data = _loads(row["data_json"], {})
+            if isinstance(data, dict):
+                try:
+                    total += float(data.get("cost_usd") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+        return total
 
     def recover_interrupted(self) -> int:
         now = utc_now()
@@ -793,16 +1006,24 @@ class Database:
                 )
             return len(stale)
 
-    def add_tokens(self, run_id: str, input_tokens: int, output_tokens: int) -> None:
-        if input_tokens <= 0 and output_tokens <= 0:
+    def add_tokens(
+        self,
+        run_id: str,
+        input_tokens: int,
+        output_tokens: int,
+        cached_tokens: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        if input_tokens <= 0 and output_tokens <= 0 and cached_tokens <= 0 and cost_usd <= 0.0:
             return
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE runs SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,
+                                cached_tokens = cached_tokens + ?, cost_usd = cost_usd + ?,
                                 updated_at = ? WHERE id = ?
                 """,
-                (input_tokens, output_tokens, utc_now(), run_id),
+                (input_tokens, output_tokens, cached_tokens, cost_usd, utc_now(), run_id),
             )
 
     def set_run_workspace(self, run_id: str, workspace_path: str) -> dict[str, Any] | None:
@@ -812,6 +1033,150 @@ class Database:
                 (workspace_path, utc_now(), run_id),
             )
         return self.get_run(run_id)
+
+    # ----------------------------------------------------------- task ledger
+    def _task_public(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "run_id": row["run_id"],
+            "title": row["title"],
+            "status": row["status"],
+            "acceptance_criteria": row["acceptance_criteria"],
+            "evidence": row["evidence"],
+            "blocked_reason": row["blocked_reason"],
+            "position": int(row["position"] or 0),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def create_tasks(self, run_id: str, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Append tasks to the run ledger; blank titles are skipped."""
+        from .task_ledger import TASK_STATUSES
+
+        now = utc_now()
+        created: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(position), 0) AS p FROM run_tasks WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            position = int(row["p"] or 0) if row is not None else 0
+            for item in tasks:
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                if not title:
+                    continue
+                status = str(item.get("status") or "pending").strip().lower()
+                if status not in TASK_STATUSES:
+                    status = "pending"
+                task_id = f"task-{uuid.uuid4().hex[:8]}"
+                position += 1
+                conn.execute(
+                    """
+                    INSERT INTO run_tasks (id, run_id, title, status, acceptance_criteria, evidence,
+                                           blocked_reason, position, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        task_id,
+                        run_id,
+                        title[:300],
+                        status,
+                        str(item.get("acceptance_criteria") or "")[:800],
+                        str(item.get("evidence") or "")[:2000],
+                        str(item.get("blocked_reason") or "")[:800],
+                        position,
+                        now,
+                        now,
+                    ),
+                )
+                created.append(
+                    {
+                        "id": task_id,
+                        "run_id": run_id,
+                        "title": title[:300],
+                        "status": status,
+                        "acceptance_criteria": str(item.get("acceptance_criteria") or "")[:800],
+                        "evidence": str(item.get("evidence") or "")[:2000],
+                        "blocked_reason": str(item.get("blocked_reason") or "")[:800],
+                        "position": position,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                )
+        return created
+
+    def update_task(
+        self,
+        run_id: str,
+        task_id: str,
+        *,
+        status: str | None = None,
+        evidence: str | None = None,
+        blocked_reason: str | None = None,
+        title: str | None = None,
+        acceptance_criteria: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Patch one ledger task; returns the updated row or ``None`` when not found."""
+        from .task_ledger import TASK_STATUSES
+
+        existing = self.get_task(run_id, task_id)
+        if existing is None:
+            return None
+        new_status = existing["status"]
+        if status is not None:
+            candidate = str(status).strip().lower()
+            if candidate not in TASK_STATUSES:
+                raise ValueError(f"不支持的任务状态: {status}（允许 {', '.join(TASK_STATUSES)}）")
+            new_status = candidate
+        new_evidence = existing["evidence"] if evidence is None else str(evidence)[:2000]
+        new_reason = existing["blocked_reason"] if blocked_reason is None else str(blocked_reason)[:800]
+        new_title = existing["title"] if title is None else (str(title).strip()[:300] or existing["title"])
+        new_criteria = (
+            existing["acceptance_criteria"]
+            if acceptance_criteria is None
+            else str(acceptance_criteria)[:800]
+        )
+        if new_status == "blocked" and not new_reason.strip():
+            raise ValueError("状态改为 blocked 时必须提供 blocked_reason，说明卡在哪里")
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE run_tasks
+                   SET title = ?, status = ?, acceptance_criteria = ?, evidence = ?,
+                       blocked_reason = ?, updated_at = ?
+                 WHERE run_id = ? AND id = ?
+                """,
+                (
+                    new_title,
+                    new_status,
+                    new_criteria,
+                    new_evidence,
+                    new_reason,
+                    utc_now(),
+                    run_id,
+                    task_id,
+                ),
+            )
+        return self.get_task(run_id, task_id)
+
+    def get_task(self, run_id: str, task_id: str) -> dict[str, Any] | None:
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM run_tasks WHERE run_id = ? AND id = ?", (run_id, task_id)
+            ).fetchone()
+        return self._task_public(row) if row is not None else None
+
+    def list_tasks(self, run_id: str) -> list[dict[str, Any]]:
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM run_tasks WHERE run_id = ? ORDER BY position ASC, created_at ASC", (run_id,)
+            ).fetchall()
+        return [self._task_public(row) for row in rows]
+
+    def open_tasks(self, run_id: str) -> list[dict[str, Any]]:
+        """Tasks still blocking completion (pending / in_progress)."""
+        return [task for task in self.list_tasks(run_id) if task["status"] in {"pending", "in_progress"}]
 
     # --------------------------------------------------------------- memories
     def save_memory(self, *, scope: str, content: str, category: str = "general") -> dict[str, Any]:
@@ -834,36 +1199,150 @@ class Database:
             assert row is not None
             return dict(row)
 
+    @staticmethod
+    def _memory_public(row: sqlite3.Row) -> dict[str, Any]:
+        """Row -> memory dict；对旧库缺列（未迁移的 ``last_used_at`` / ``use_count``）做兜底。"""
+        item = dict(row)
+        item.setdefault("last_used_at", None)
+        if not item.get("use_count"):
+            item["use_count"] = int(item.get("use_count") or 0)
+        return item
+
+    @staticmethod
+    def _like_pattern(term: str) -> str:
+        """把检索词转成 LIKE 模式：转义 ``\\`` / ``%`` / ``_``，用户输入一律按字面匹配。"""
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{escaped}%"
+
+    def get_memory(self, memory_id: str) -> dict[str, Any] | None:
+        """按 id 取单条记忆（``read_memory(id)`` 工具的按需读全文入口）。"""
+        with self._read() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        return self._memory_public(row) if row is not None else None
+
+    def touch_memory(self, memory_id: str) -> dict[str, Any] | None:
+        """累加命中计数 / 最近使用时间；**绝不修改 ``updated_at``**。
+
+        修改 ``updated_at`` 会打乱 ``build_memory_index`` 的排序并击穿 KV-cache 前缀，
+        因此使用统计单独放在 ``last_used_at`` / ``use_count`` 两列。
+        """
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE memories SET last_used_at = ?, use_count = COALESCE(use_count, 0) + 1 WHERE id = ?",
+                (utc_now(), memory_id),
+            )
+            if not cur.rowcount:
+                return None
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        return self._memory_public(row) if row is not None else None
+
     def list_memories(
         self,
         *,
         scope: str | None = None,
         query: str = "",
         limit: int = 50,
+        order: str = "updated",
     ) -> list[dict[str, Any]]:
-        q = (query or "").strip()
+        """列出记忆。
+
+        * ``order="updated"``（默认，历史行为）：按 ``updated_at DESC``。
+        * ``order="index"``：确定性排序 ``category ASC, updated_at DESC, id ASC``，供
+          :func:`multijagent.memory.build_memory_index` 生成字节级稳定的提示词前缀。
+        * ``query``：按空白切词后做 **多词 AND**（每个词都需命中 content 或 category），
+          词内 ``%`` / ``_`` / ``\\`` 已转义；中文走 CJK 子串语义（不引入 FTS）。
+        """
+        terms = [term for term in str(query or "").split() if term]
         with self._read() as conn:
             clauses: list[str] = []
             params: list[Any] = []
             if scope:
                 clauses.append("(scope = 'global' OR scope = ?)")
                 params.append(scope.strip())
-            if q:
-                clauses.append("(content LIKE ? OR category LIKE ?)")
-                like = f"%{q}%"
+            for term in terms:
+                clauses.append(r"(content LIKE ? ESCAPE '\' OR category LIKE ? ESCAPE '\')")
+                like = self._like_pattern(term)
                 params.extend([like, like])
             where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            order_by = "category ASC, updated_at DESC, id ASC" if order == "index" else "updated_at DESC"
             params.append(max(1, min(int(limit), 200)))
             rows = conn.execute(
-                f"SELECT * FROM memories {where} ORDER BY updated_at DESC LIMIT ?",
+                f"SELECT * FROM memories {where} ORDER BY {order_by} LIMIT ?",
                 tuple(params),
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._memory_public(r) for r in rows]
 
     def delete_memory(self, memory_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
             return bool(cur.rowcount)
+
+    # ------------------------------------------------ PLAT-01 tool idempotency
+    def get_idempotent_result(self, key: str) -> dict[str, Any] | None:
+        """查幂等键；命中即累加 ``hit_count`` / 刷新 ``last_hit_at``，未命中返回 ``None``。"""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tool_idempotency WHERE idempotency_key = ?", (clean_key,)
+            ).fetchone()
+            if row is None:
+                return None
+            hit_count = int(row["hit_count"] or 0) + 1
+            now = utc_now()
+            conn.execute(
+                "UPDATE tool_idempotency SET hit_count = ?, last_hit_at = ? WHERE idempotency_key = ?",
+                (hit_count, now, clean_key),
+            )
+        return {
+            "key": row["idempotency_key"],
+            "run_id": row["run_id"],
+            "tool": row["tool"],
+            "args_hash": row["args_hash"],
+            "result": _loads(row["result_json"], {}),
+            "created_at": row["created_at"],
+            "hit_count": hit_count,
+        }
+
+    def save_idempotent_result(
+        self,
+        key: str,
+        *,
+        run_id: str,
+        tool: str,
+        args_hash: str,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        """写入幂等结果；**同 key 已存在时不覆盖**，直接返回首次写入的记录。"""
+        clean_key = str(key or "").strip()
+        if not clean_key:
+            raise ValueError("幂等键不能为空")
+        payload = result if isinstance(result, dict) else {"result": result}
+        result_json = json.dumps(payload, ensure_ascii=False, default=str)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO tool_idempotency
+                    (idempotency_key, run_id, tool, args_hash, result_json, created_at, hit_count, last_hit_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, NULL)
+                ON CONFLICT(idempotency_key) DO NOTHING
+                """,
+                (clean_key, run_id, tool, args_hash, result_json, utc_now()),
+            )
+            row = conn.execute(
+                "SELECT * FROM tool_idempotency WHERE idempotency_key = ?", (clean_key,)
+            ).fetchone()
+        assert row is not None
+        return {
+            "key": row["idempotency_key"],
+            "run_id": row["run_id"],
+            "tool": row["tool"],
+            "args_hash": row["args_hash"],
+            "result": _loads(row["result_json"], {}),
+            "created_at": row["created_at"],
+            "hit_count": int(row["hit_count"] or 0),
+        }
 
     # -------------------------------------------------------- users / RBAC
     @staticmethod
@@ -984,6 +1463,7 @@ class Database:
         total_cost_usd = 0.0
         total_cost_cny = 0.0
         total_savings_usd = 0.0
+        total_savings_cny = 0.0
         sum_prompt = 0
         sum_cached = 0
 
@@ -1002,6 +1482,7 @@ class Database:
                 cusd = float(usage.get("cost_usd") or 0.0)
                 ccny = float(usage.get("cost_cny") or (cusd * 7.25))
                 sav = float(usage.get("cached_savings_usd") or 0.0)
+                sav_cny = float(usage.get("cached_savings_cny") or (sav * 7.25))
                 mname = str(d.get("summary_model") or lr["run_model"] or "unknown")
             else:
                 pt = int(d.get("prompt_tokens") or 0)
@@ -1010,6 +1491,7 @@ class Database:
                 cusd = float(d.get("cost_usd") or 0.0)
                 ccny = float(d.get("cost_cny") or (cusd * 7.25))
                 sav = float(d.get("cached_savings_usd") or 0.0)
+                sav_cny = float(d.get("cached_savings_cny") or (sav * 7.25))
                 mname = str(lr["run_model"] or "unknown")
 
             sum_prompt += pt
@@ -1017,6 +1499,7 @@ class Database:
             total_cost_usd += cusd
             total_cost_cny += ccny
             total_savings_usd += sav
+            total_savings_cny += sav_cny
 
             dept = str(lr["run_dept"] or "研发部")
             if dept in dept_map:
@@ -1062,6 +1545,7 @@ class Database:
             "total_cost_usd": round(total_cost_usd, 4),
             "total_cost_cny": round(total_cost_cny, 4),
             "total_cached_savings_usd": round(total_savings_usd, 4),
+            "total_cached_savings_cny": round(total_savings_cny, 4),
             "avg_cache_hit_pct": round((sum_cached / sum_prompt) * 100, 1) if sum_prompt > 0 else 0.0,
             "tool_total": tool_total,
             "tool_failed": tool_failed,
@@ -1256,6 +1740,19 @@ class Database:
             return item
 
     # ----------------------------------------------------------------- events
+    @staticmethod
+    def _resolve_trace_id(trace_id: str | None) -> str | None:
+        """显式参数优先，其次取当前请求上下文里的 trace id（延迟 import 避免环）。"""
+        candidate = trace_id
+        if candidate is None:
+            try:
+                from .tracing import current_trace_id
+            except Exception:  # noqa: BLE001 - tracing 缺失不应影响事件落库
+                return None
+            candidate = current_trace_id()
+        text = str(candidate).strip() if candidate is not None else ""
+        return text or None
+
     def add_event(
         self,
         run_id: str,
@@ -1265,15 +1762,21 @@ class Database:
         stage_id: str | None = None,
         agent: str | None = None,
         data: dict[str, Any] | None = None,
+        trace_id: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
+        payload: dict[str, Any] = dict(data or {})
+        resolved_trace = self._resolve_trace_id(trace_id)
+        # 复制后再写，绝不就地修改调用方传入的 dict；调用方自带 trace_id 时不覆盖。
+        if resolved_trace and "trace_id" not in payload:
+            payload["trace_id"] = resolved_trace
         with self._connect() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO events (run_id, ts, type, stage_id, agent, message, data_json)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run_id, now, event_type, stage_id, agent, message, json.dumps(data or {}, ensure_ascii=False)),
+                (run_id, now, event_type, stage_id, agent, message, json.dumps(payload, ensure_ascii=False)),
             )
             row = conn.execute("SELECT * FROM events WHERE id = ?", (cursor.lastrowid,)).fetchone()
             assert row is not None
@@ -1285,27 +1788,250 @@ class Database:
 
     def get_events_after(self, run_id: str, after_id: int = 0, limit: int = 500) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM events WHERE run_id = ? AND id > ? ORDER BY id LIMIT ?",
-                (run_id, max(0, int(after_id)), max(1, min(int(limit), 1000))),
-            ).fetchall()
+            rows = self._event_rows(conn, run_id, after_id, limit)
             return [_event_public(row) for row in rows]
+
+    @staticmethod
+    def _event_rows(conn: sqlite3.Connection, run_id: str, after_id: int, limit: int) -> list[sqlite3.Row]:
+        """Shared SELECT for ``get_events_after`` and ``get_stream_snapshot``."""
+        return conn.execute(
+            "SELECT * FROM events WHERE run_id = ? AND id > ? ORDER BY id LIMIT ?",
+            (run_id, max(0, int(after_id)), max(1, min(int(limit), 1000))),
+        ).fetchall()
+
+    @staticmethod
+    def _lifecycle_row(conn: sqlite3.Connection, run_id: str) -> sqlite3.Row | None:
+        """Shared SELECT for ``get_run_lifecycle`` and ``get_stream_snapshot``."""
+        return conn.execute(
+            "SELECT id, status, current_stage, updated_at, cancel_requested FROM runs WHERE id = ?",
+            (run_id,),
+        ).fetchone()
 
     def get_run_lifecycle(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT id, status, current_stage, updated_at, cancel_requested FROM runs WHERE id = ?",
-                (run_id,),
-            ).fetchone()
+            row = self._lifecycle_row(conn, run_id)
             if row is None:
                 return None
+            return _lifecycle_public(row)
+
+    def get_stream_snapshot(self, run_id: str, after_event_id: int, limit: int = 500) -> dict[str, Any]:
+        """Events + run lifecycle from ONE connection (SSE hot path).
+
+        The SSE loop previously opened three connections per poll (events, live
+        deltas, lifecycle). This returns the first two in a single snapshot so the
+        polling cost stays flat while a run streams.
+        """
+        with self._connect() as conn:
+            rows = self._event_rows(conn, run_id, after_event_id, limit)
+            life_row = self._lifecycle_row(conn, run_id)
             return {
-                "id": row["id"],
-                "status": row["status"],
-                "current_stage": row["current_stage"],
-                "updated_at": row["updated_at"],
-                "cancel_requested": bool(row["cancel_requested"]),
+                "events": [_event_public(row) for row in rows],
+                "lifecycle": _lifecycle_public(life_row) if life_row is not None else None,
             }
+
+    # ------------------------------------------------------------- usage ledger
+    def record_llm_call(
+        self,
+        *,
+        run_id: str,
+        event_id: int | None = None,
+        agent_id: str | None = None,
+        is_subagent: bool = False,
+        kind: str = "turn",
+        step: int = 0,
+        turn: int = 0,
+        turn_index: int = 0,
+        provider: str = "",
+        model: str = "",
+        usage: dict[str, Any] | None = None,
+        cost: dict[str, float] | None = None,
+        duration_ms: int = 0,
+        usage_source: str = "provider",
+    ) -> int:
+        """Append one billed LLM call to the usage ledger (``llm_calls``)."""
+        u = usage if isinstance(usage, dict) else {}
+        c = cost if isinstance(cost, dict) else {}
+        prompt_tokens = int(u.get("prompt_tokens") or 0)
+        completion_tokens = int(u.get("completion_tokens") or 0)
+        total_tokens = int(u.get("total_tokens") or 0) or (prompt_tokens + completion_tokens)
+        cached_tokens = int(u.get("cached_tokens") or 0)
+        cache_miss_tokens = int(u.get("cache_miss_tokens") or 0)
+        reasoning_tokens = int(u.get("reasoning_tokens") or 0)
+        cache_write_tokens = int(u.get("cache_write_tokens") or 0)
+        cost_usd = float(c.get("cost_usd") or 0.0)
+        cost_cny = float(c.get("cost_cny") or 0.0)
+        cached_savings_usd = float(c.get("cached_savings_usd") or 0.0)
+        now = utc_now()  # same timestamp format as ``events.ts``
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO llm_calls (
+                    run_id, event_id, agent_id, is_subagent, kind, step, turn, turn_index,
+                    provider, model, prompt_tokens, completion_tokens, total_tokens,
+                    cached_tokens, cache_miss_tokens, reasoning_tokens, cache_write_tokens,
+                    duration_ms, cost_usd, cost_cny, cached_savings_usd, usage_source, ts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id,
+                    event_id,
+                    agent_id,
+                    1 if is_subagent else 0,
+                    kind or "turn",
+                    int(step or 0),
+                    int(turn or 0),
+                    int(turn_index or 0),
+                    provider or "",
+                    model or "",
+                    prompt_tokens,
+                    completion_tokens,
+                    total_tokens,
+                    cached_tokens,
+                    cache_miss_tokens,
+                    reasoning_tokens,
+                    cache_write_tokens,
+                    max(0, int(duration_ms or 0)),
+                    cost_usd,
+                    cost_cny,
+                    cached_savings_usd,
+                    usage_source or "provider",
+                    now,
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def get_usage_totals(self, run_id: str) -> dict[str, float]:
+        """Aggregated usage for a single run; never returns ``None`` values."""
+        with self._read() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                    COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                    COALESCE(SUM(cost_cny), 0.0) AS cost_cny,
+                    COUNT(*) AS calls,
+                    COALESCE(SUM(CASE WHEN usage_source = 'provider' THEN 1 ELSE 0 END), 0) AS provider_calls
+                FROM llm_calls WHERE run_id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            return {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "cached_tokens": 0,
+                "cache_miss_tokens": 0,
+                "cost_usd": 0.0,
+                "cost_cny": 0.0,
+                "calls": 0,
+                "provider_calls": 0,
+            }
+        return {
+            "prompt_tokens": int(row["prompt_tokens"] or 0),
+            "completion_tokens": int(row["completion_tokens"] or 0),
+            "total_tokens": int(row["total_tokens"] or 0),
+            "cached_tokens": int(row["cached_tokens"] or 0),
+            "cache_miss_tokens": int(row["cache_miss_tokens"] or 0),
+            "cost_usd": float(row["cost_usd"] or 0.0),
+            "cost_cny": float(row["cost_cny"] or 0.0),
+            "calls": int(row["calls"] or 0),
+            "provider_calls": int(row["provider_calls"] or 0),
+        }
+
+    def get_policy_metrics(self) -> list[dict[str, Any]]:
+        """按 ``(rule_id, decision)`` 聚合 ``policy_decision`` 事件。
+
+        返回 ``[{"rule_id": str, "decision": str, "count": int}]``（count 降序、
+        rule_id 升序）。**不依赖 SQLite JSON1 扩展**：``data_json`` 在 Python 侧解析。
+        """
+        with self._read() as conn:
+            rows = conn.execute(
+                "SELECT data_json FROM events WHERE type = 'policy_decision'"
+            ).fetchall()
+        return _policy_rows_to_items(rows)
+
+    def get_usage_metrics(self) -> dict[str, Any]:
+        """Cross-run aggregates consumed by :mod:`multijagent.metrics`."""
+        with self._read() as conn:
+            model_rows = conn.execute(
+                """
+                SELECT model,
+                       COUNT(*) AS calls,
+                       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens
+                FROM llm_calls GROUP BY model ORDER BY total_tokens DESC, model ASC
+                """
+            ).fetchall()
+            total_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(cache_miss_tokens), 0) AS cache_miss_tokens,
+                       COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                       COUNT(*) AS calls
+                FROM llm_calls
+                """
+            ).fetchone()
+            status_rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM runs GROUP BY status"
+            ).fetchall()
+            event_rows = conn.execute(
+                "SELECT type, COUNT(*) AS cnt FROM events GROUP BY type"
+            ).fetchall()
+            tool_rows = conn.execute(
+                "SELECT data_json FROM events WHERE type = 'tool_call'"
+            ).fetchall()
+            policy_rows = conn.execute(
+                "SELECT data_json FROM events WHERE type = 'policy_decision'"
+            ).fetchall()
+
+        by_model = [
+            {
+                "model": str(row["model"] or ""),
+                "calls": int(row["calls"] or 0),
+                "prompt_tokens": int(row["prompt_tokens"] or 0),
+                "completion_tokens": int(row["completion_tokens"] or 0),
+                "cached_tokens": int(row["cached_tokens"] or 0),
+                "cost_usd": float(row["cost_usd"] or 0.0),
+            }
+            for row in model_rows
+        ]
+        run_status = {str(row["status"] or "unknown"): int(row["cnt"] or 0) for row in status_rows}
+        event_types = {str(row["type"] or "unknown"): int(row["cnt"] or 0) for row in event_rows}
+        tool_ok = 0
+        tool_failed = 0
+        for row in tool_rows:
+            data = _loads(row["data_json"], {})
+            if isinstance(data, dict) and data.get("ok") is False:
+                tool_failed += 1
+            else:
+                tool_ok += 1
+        return {
+            "by_model": by_model,
+            "totals": {
+                "prompt_tokens": int(total_row["prompt_tokens"] or 0) if total_row else 0,
+                "completion_tokens": int(total_row["completion_tokens"] or 0) if total_row else 0,
+                "cached_tokens": int(total_row["cached_tokens"] or 0) if total_row else 0,
+                "cache_miss_tokens": int(total_row["cache_miss_tokens"] or 0) if total_row else 0,
+                "cost_usd": float(total_row["cost_usd"] or 0.0) if total_row else 0.0,
+                "calls": int(total_row["calls"] or 0) if total_row else 0,
+            },
+            "run_status": run_status,
+            "active_runs": int(run_status.get("running", 0)),
+            "queued_runs": int(run_status.get("queued", 0)),
+            "event_types": event_types,
+            "tool_calls": {"ok": tool_ok, "failed": tool_failed},
+            "policy": _policy_rows_to_items(policy_rows),
+        }
 
 
 # ---------------------------------------------------------------- subagents
@@ -1396,8 +2122,15 @@ class Database:
                 ),
             )
 
-    def add_subagent_tokens(self, run_id: str, subagent_id: str, input_tokens: int, output_tokens: int) -> None:
-        if input_tokens <= 0 and output_tokens <= 0:
+    def add_subagent_tokens(
+        self,
+        run_id: str,
+        subagent_id: str,
+        input_tokens: int,
+        output_tokens: int,
+        cached_tokens: int = 0,
+    ) -> None:
+        if input_tokens <= 0 and output_tokens <= 0 and cached_tokens <= 0:
             return
         now = utc_now()
         with self._connect() as conn:
@@ -1412,10 +2145,11 @@ class Database:
             conn.execute(
                 """
                 UPDATE runs
-                SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, updated_at = ?
+                SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,
+                    cached_tokens = cached_tokens + ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (input_tokens, output_tokens, now, run_id),
+                (input_tokens, output_tokens, cached_tokens, now, run_id),
             )
 
     def finish_subagent(
@@ -1458,16 +2192,18 @@ class Database:
             return _subagent_public(row)
 
     def get_subagent(self, subagent_id: str, *, include_messages: bool = False) -> dict[str, Any] | None:
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM subagents WHERE id = ?", (subagent_id,)).fetchone()
+        cols = "*" if include_messages else _SUBAGENT_PUBLIC_COLS
+        with self._read() as conn:
+            row = conn.execute(f"SELECT {cols} FROM subagents WHERE id = ?", (subagent_id,)).fetchone()
             if row is None:
                 return None
             return _subagent_public(row, include_messages=include_messages)
 
     def list_subagents(self, run_id: str) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._read() as conn:
             rows = conn.execute(
-                "SELECT * FROM subagents WHERE run_id = ? ORDER BY created_at, id", (run_id,)
+                f"SELECT {_SUBAGENT_PUBLIC_COLS} FROM subagents WHERE run_id = ? ORDER BY created_at, id",
+                (run_id,),
             ).fetchall()
             return [_subagent_public(row) for row in rows]
 

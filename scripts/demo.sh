@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the bundled DeskFlow delivery demo.
+# Run the bundled demo delivery end to end.
 # Usage: ./scripts/demo.sh [port]
 set -euo pipefail
 

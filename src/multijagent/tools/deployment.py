@@ -17,6 +17,7 @@ import httpx
 
 from ..config import Settings
 from ..db import utc_now
+from ..sandbox import build_sanitized_env
 from ..storage import ArtifactStore
 
 APP_MODULE = "app.main:app"
@@ -115,8 +116,8 @@ class DeploymentManager:
         log_path = runtime_dir / "server.log"
         started_at = utc_now()
         command = [sys.executable, "-m", "uvicorn", APP_MODULE, "--host", host, "--port", str(port)]
-        env = os.environ.copy()
-        env["DESKFLOW_DB"] = str(runtime_dir / "deskflow.db")
+        env = build_sanitized_env()
+        env["MULTIJ_APP_DB"] = str(runtime_dir / "app.db")
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
@@ -299,9 +300,10 @@ class DeploymentManager:
                 passed = response.status_code == 200 and isinstance(data, list)
                 return passed, f"HTTP {response.status_code} · {len(data) if isinstance(data, list) else '非数组'}"
 
-            # DeskFlow v1 smoke probes are legacy, business-shaped and
-            # unauthenticated. They are optional evidence for other apps:
-            # a protected or differently-shaped /api/tickets must not mark a
+            # tickets_api / stats_api are legacy, business-shaped and
+            # unauthenticated probes. They are optional evidence only: for an
+            # app that requires auth or exposes a different response shape these
+            # endpoints are never required health items and must not mark a
             # correctly running authenticated delivery unhealthy.
             checked("tickets_api", "/api/tickets", tickets_validator, optional=True)
 

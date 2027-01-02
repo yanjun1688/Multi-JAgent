@@ -10,6 +10,7 @@ from ..providers.base import LLMResponse
 MAX_TOOL_MESSAGE_CHARS = 32_000
 WRITE_TOOLS = {"write_file", "write_artifact", "edit_file"}
 WRITE_PRUNE_MIN_CHARS = 3_000
+IMAGE_EQUIVALENT_CHARS = 1_500
 COMPACT_NOTE_PREFIX = "[context-compaction]"
 
 
@@ -41,8 +42,42 @@ def _assistant_message(response: LLMResponse) -> dict[str, Any]:
     return message
 
 
+def _message_char_size(message: dict[str, Any]) -> int:
+    """Fast O(parts) char-budget estimator without json.dumps or counting image base64 blobs."""
+    total = 24
+    content = message.get("content")
+    if isinstance(content, str):
+        total += len(content)
+    elif isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict):
+                total += len(str(block))
+                continue
+            btype = block.get("type")
+            if btype in {"image_url", "image"}:
+                total += IMAGE_EQUIVALENT_CHARS
+            else:
+                text = block.get("text")
+                if isinstance(text, str):
+                    total += len(text)
+    reasoning = message.get("reasoning_content")
+    if isinstance(reasoning, str):
+        total += len(reasoning)
+    tool_calls = message.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function")
+            if isinstance(fn, dict):
+                name = fn.get("name")
+                args = fn.get("arguments")
+                total += 32 + (len(name) if isinstance(name, str) else 0) + (len(args) if isinstance(args, str) else 0)
+    return total
+
+
 def _history_size(messages: list[dict[str, Any]]) -> int:
-    return sum(len(json.dumps(message, ensure_ascii=False)) for message in messages)
+    return sum(_message_char_size(message) for message in messages)
 
 
 def history_size(messages: list[dict[str, Any]]) -> int:
@@ -76,9 +111,7 @@ def prune_successful_write_rounds(
         end += 1
     tool_messages = messages[start_index + 1 : end]
     by_id = {str(message.get("tool_call_id") or ""): message for message in tool_messages}
-    group_chars = len(json.dumps(assistant, ensure_ascii=False)) + sum(
-        len(json.dumps(message, ensure_ascii=False)) for message in tool_messages
-    )
+    group_chars = _message_char_size(assistant) + sum(_message_char_size(message) for message in tool_messages)
     if group_chars < WRITE_PRUNE_MIN_CHARS:
         return False
     details: list[str] = []
@@ -132,7 +165,7 @@ def compact_history(
     if len(messages) <= 3:
         size = _history_size(messages)
         return False, size, size
-    sizes = [len(json.dumps(m, ensure_ascii=False)) for m in messages]
+    sizes = [_message_char_size(m) for m in messages]
     before = sum(sizes)
     if before <= budget:
         return False, before, before

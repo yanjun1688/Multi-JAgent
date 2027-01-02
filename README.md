@@ -200,6 +200,8 @@ $env:MULTIJ_FRONTEND_URL = "http://127.0.0.1:4173"   # 或本机实际预览端�
 - [前后端分离改造说明](docs/frontend-backend-separation.md)
 - [安全边界](docs/security.md)
 - [架构说明](docs/architecture.md)（包含历史设计；以本次前后端分离/上下文/提示词文档为最新补充）
+- [产品差距与演进路线（Backlog）](docs/product-backlog.md)（对标主流 Agent 的差距清单 + 带 ID 的可领取任务，逐条改造用）
+- [改动流程（审计 → 改动 → 合并）](docs/change-process.md)（门禁 G0–G6、审计三查、提交规范、回滚与自修改风险）
 - [更新日志](CHANGELOG.md)
 
 ## 已知边界

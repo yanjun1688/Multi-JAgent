@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from ..ratelimit import SlidingWindowLimiter
 from .models import (
     ALL_PERMISSIONS,
     MANAGE_READ_PERMISSION,
@@ -118,6 +119,17 @@ def build_user_router(service_holder: Any, settings: Any) -> APIRouter:
     """
     router = APIRouter(tags=["users"])
 
+    # 登录/注册失败限流（内存滑窗）：只统计失败尝试，正常登录不消耗配额；
+    # 超限返回 429 + Retry-After。阈值可用 MULTIJ_LOGIN_RATE_LIMIT 调（0 = 关闭）。
+    login_limiter = SlidingWindowLimiter(
+        int(getattr(settings, "login_rate_limit", 20) or 0),
+        float(getattr(settings, "login_rate_window_seconds", 60) or 60),
+    )
+
+    def _login_rate_key(request: Request, username: str) -> str:
+        host = getattr(getattr(request, "client", None), "host", "") or "unknown"
+        return f"user:{host}:{(username or '').strip().lower()[:64]}"
+
     def _service() -> Any:
         target = service_holder
         if callable(target) and not hasattr(target, "register"):
@@ -210,12 +222,25 @@ def build_user_router(service_holder: Any, settings: Any) -> APIRouter:
     @router.post("/api/users/login")
     @_guarded
     def login(payload: LoginRequest, request: Request) -> Any:
-        result = _service().login(
-            username=payload.username,
-            password=payload.password,
-            user_agent=_user_agent(request),
-            ip=_client_ip(request),
-        )
+        rate_key = _login_rate_key(request, payload.username)
+        blocked, retry_after = login_limiter.blocked(rate_key)
+        if blocked:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "登录尝试过于频繁，请稍后再试", "code": "rate_limited"},
+                headers={"Retry-After": str(retry_after)},
+            )
+        try:
+            result = _service().login(
+                username=payload.username,
+                password=payload.password,
+                user_agent=_user_agent(request),
+                ip=_client_ip(request),
+            )
+        except UserError:
+            login_limiter.record_failure(rate_key)
+            raise
+        login_limiter.record_success(rate_key)
         response = JSONResponse(status_code=200, content=result)
         if result.get("token"):
             _set_session_cookie(response, str(result["token"]))

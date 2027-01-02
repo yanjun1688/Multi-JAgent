@@ -3,106 +3,37 @@
   'use strict';
 
   const {
+    PACE_MODES,
     icon, formatNumber, formatCompactTokens, formatBytes, shortTime,
     formatDurationRun, workspaceFolderName, isActive,
   } = window.MJ.constants;
   const { computeTrajectoryMetrics, renderContextCacheSvg, renderInspector } = window.MJ.inspector;
+  // Sprint 1：任务账本 / 策略徽标 / 门禁拦截卡片（由 src/js/inspector.js 挂载）
+  const { renderTaskLedgerHtml, renderPolicyBadge, renderGateBlockedCard } = window.MJ.inspector;
   const {
     renderBillingView, renderEvalsView, resolveActiveProjectPath,
     renderMemoryView, renderRulesView, renderMcpView, renderSettingsView, renderAgentsView,
   } = window.MJ.views;
   // 用户与权限管理视图（由 src/js/users.js 在 app.js 之前挂载到 window.MJ）
   const { renderUsersView } = window.MJ;
+  // Sprint 3 / BUG-UI-SYNC-01：状态同步纯函数层（src/js/ui_sync.js，constants 之后、app 之前求值）
+  const {
+    runView, needsResync, shouldResubscribe, shouldCloseStream,
+    isActiveStatus, isTerminalStatus, SYNC_POLL_MS,
+  } = window.MJ.uiSync;
 
-  const PERSONAS = [
-    { id: 'nova', name: 'Nova', role: '产品拆解', badge: 'PM', types: ['explorer', 'general'] },
-    { id: 'atlas', name: 'Atlas', role: '系统架构', badge: 'AR', types: ['architect'] },
-    { id: 'cipher', name: 'Cipher', role: '核心开发', badge: '10X', types: ['coder'] },
-    { id: 'vanguard', name: 'Vanguard', role: '测试安全', badge: 'QA', types: ['reviewer'] },
-    { id: 'titan', name: 'Titan', role: '运维部署', badge: 'OP', types: ['devops'] },
-  ];
+  // PERSONAS / STATUS_LABEL / EVENT_LABELS / PERMISSION_MODES / ICONS 统一由
+  // src/js/constants.js 定义并挂在 window.MJ.constants 上；这里只保留模块级别名，
+  // 避免同一份数据维护两份（src/main.js 保证 constants.js 先于 app.js 求值）。
+  const PERSONAS = window.MJ.constants.PERSONAS;
+  const STATUS_LABEL = window.MJ.constants.STATUS_LABEL;
+  const TASK_STATUS_LABEL = window.MJ.constants.TASK_STATUS_LABEL;
+  const EVENT_LABELS = window.MJ.constants.EVENT_LABELS;
+  const PERMISSION_MODES = window.MJ.constants.PERMISSION_MODES;
+  const ICONS = window.MJ.constants.ICONS;
 
-  const STATUS_LABEL = {
-    queued: '排队中',
-    running: '执行中',
-    completed: '已完成',
-    failed: '失败',
-    interrupted: '已中断',
-    cancelled: '已熔断',
-  };
-
-  const EVENT_LABELS = {
-    run_created: '创建任务',
-    run_resumed: '恢复运行',
-    run_followup_queued: '追问排队',
-    run_followup_started: '继续追问',
-    run_cancel_requested: '请求熔断',
-    run_cancelled: '已熔断',
-    context_compacted: '上下文压缩',
-    main_agent_started: '主脑启动',
-    subagent_defined: '定义专家',
-    subagent_spawned: '派发子代理',
-    subagent_message_sent: '主→子指令',
-    subagent_replied: '子→主汇报',
-    subagent_failed: '执行异常',
-    subagent_cancelled: '已取消',
-    tool_call: '工具调用',
-    permission_changed: '权限变更',
-    workspace_changed: '工作区切换',
-    circuit_breaker: '失败熔断',
-    approval_required: '请求审批',
-    approval_resolved: '审批完成',
-    checkpoint_rolled_back: '文件回滚',
-    worktree_merged: 'Worktree 合并',
-    subagent_resumed: '子代理恢复',
-    run_failed: '运行失败',
-    run_completed: '交付完成',
-  };
-
-  const PERMISSION_MODES = [
-    { id: 'read_only', label: '仅可查看', desc: '只读分析工作区，禁止修改文件与执行命令', icon: 'shieldCheck' },
-    { id: 'workspace_write', label: '工作区内修改', desc: '允许在当前工作区内读写代码与运行测试', icon: 'shieldEdit' },
-    { id: 'full_access', label: '完全权限', desc: '允许读写本地任意路径与执行 Shell 命令', icon: 'shieldAlert' },
-  ];
-
-  const ICONS = {
-    cpu: '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9.5 3v4M14.5 3v4M9.5 17v4M14.5 17v4M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>',
-    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
-    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
-    folder: '<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/>',
-    file: '<path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v5h4M9 13h6M9 17h4"/>',
-    code: '<path d="m8 7-4 5 4 5M16 7l4 5-4 5M13.5 5l-3 14"/>',
-    activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
-    box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/>',
-    download: '<path d="M12 4v11M7.5 11.5 12 16l4.5-4.5M5 20h14"/>',
-    send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
-    copy: '<rect x="8" y="8" width="11" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/>',
-    x: '<path d="m6 6 12 12M18 6 6 18"/>',
-    rotate: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
-    octagon: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-    terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
-    shieldCheck: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
-    shieldEdit: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4M12 16h.01"/>',
-    shieldAlert: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="13"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
-    chevronUp: '<path d="m18 15-6-6-6 6"/>',
-    chevronRight: '<path d="m9 18 6-6-6-6"/>',
-    check: '<path d="M20 6 9 17l-5-5"/>',
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
-    moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
-    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-    sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
-    refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
-    trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
-    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-    paperclip: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
-    receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/>',
-    bookmark: '<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>',
-    sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/>',
-  };
-
-  const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
-  const KBD_SEARCH = IS_MAC ? '⌘K' : 'Ctrl+K';
+  const IS_MAC = window.MJ.constants.IS_MAC;
+  const KBD_SEARCH = window.MJ.constants.KBD_SEARCH;
 
   const state = {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
@@ -113,7 +44,7 @@
     inspectorOpen: (() => {
       try { return localStorage.getItem('tix_inspector') === '1'; } catch (e) { return false; }
     })(),
-    inspectorTab: 'overview', // 'overview' | 'tools' | 'members' | 'files'
+    inspectorTab: 'overview', // 'overview' | 'tools' | 'members' | 'files' | 'tasks'
     chartMode: 'fused', // 'fused' | 'split'
     chartScope: 'main', // 'main' | 'all'
     meta: null,
@@ -128,6 +59,8 @@
     checkpoints: [],
     expandedDiffs: {},
     pendingApprovals: [],
+    tasks: [],
+    tasksLoadedForRun: null,
     gitInfo: null,
     gitDiffOpen: false,
     homeAttachments: [],
@@ -177,7 +110,13 @@
     homeWorkspace: '',
     homeShowWs: false,
     homePermission: 'workspace_write',
+    homePace: 'standard',
+    homePlanMode: false,
     homeSending: false,
+    chatPace: 'standard',
+    chatPlanMode: false,
+    planReviseDraft: '',
+    planActionSending: false,
     lastRenderSig: '',
     scrollChatToBottom: false,
     lastRenderedRunId: null,
@@ -199,6 +138,11 @@
     wsPicker: { open: false, target: 'chat', loading: false, sending: false, pathInput: '', browseData: null, error: null },
     eventSource: null,
     streamRunId: null,
+    streamReconnectTimer: null,   // SSE 断线重连的 pending timer（防止"幽灵流"）
+    streamReconnectRunId: null,   // pending timer 归属的 runId
+    streamRetryDelay: 1000,       // SSE 重连退避：1000 → 2000 → 4000 → 8000 → 上限 15000
+    streamLastEventId: 0,         // SSE 已收到的最大事件序号（重连时作为 after= 游标）
+    streamCursorRunId: null,      // 上述游标归属的 runId
     refreshTimer: null,
     runCache: new Map(),
     selectAbort: null,
@@ -206,13 +150,27 @@
     gitLoadedForRun: null,
     toastTimer: null,
     lastThemeToggleAt: 0,
+    // BUG-UI-SYNC-01：外部追问 / 后端重启后的自动同步
+    syncInFlight: false,   // 防重入：同一时刻只允许一个 syncSelectedRun 在跑
+    syncTimer: null,       // 低频后台轮询定时器
+    syncWarnAt: 0,         // 同步失败的控制台告警节流时间戳
   };
 
-  function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, (ch) => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
-    ));
+  /* ============================================================================
+     BUG-UI-SYNC-01：唯一「当前 run 视图模型」
+     顶部徽章 / 左侧会话列表 / 底部输入框状态栏三处都从这里取值，不再各自读
+     state.runs 的陈旧 stub 或 state.currentRun 的旧快照，避免状态分裂。
+     ============================================================================ */
+  function currentRunView() {
+    const run = state.currentRun;
+    const runId = run ? run.id : state.selectedRunId;
+    // 任务计数只认「属于当前 run」的账本：state.tasksLoadedForRun === runId
+    return runView(run, state.tasks, state.tasksLoadedForRun, runId, (state.pendingApprovals || []).length);
   }
+
+  // XSS 转义统一复用 constants.js 的实现（转义字符集完全一致：[&<>"']），
+  // 保留同名绑定，避免改动数百处调用点。
+  const escapeHtml = window.MJ.constants.escapeHtml;
 
   function syncThemeColor() {
     try {
@@ -380,6 +338,7 @@
      RENDER: LEFT SIDEBAR (.tix-sider)
      ============================================================================ */
   function renderSidebar(run) {
+    const curView = currentRunView();
     return `
       <aside class="tix-sider ${state.siderCollapsed ? 'is-collapsed' : ''}" aria-label="导航与会话">
         <div class="sider-brand">
@@ -437,9 +396,13 @@
           <div class="sider-sessions">
             ${state.runs.length ? state.runs.map((r) => {
               const sel = run && r.id === run.id && state.navView === 'chat';
-              const awaitingApproval = (r.pending_approvals || 0) > 0 && (r.status === 'running' || r.status === 'queued');
-              const dotClass = awaitingApproval ? 'approval' : r.status;
-              const statusText = awaitingApproval ? '待审批' : (STATUS_LABEL[r.status] || r.status);
+              // BUG-UI-SYNC-01：选中行一律用更权威的 currentRun 视图（state.runs 里的
+              // 列表 stub 可能滞后于详情接口）；非选中行才用列表数据。
+              const rowView = (curView && curView.id === r.id)
+                ? curView
+                : runView(r, null, null, r.id, r.pending_approvals || 0);
+              const dotClass = rowView.dotClass;
+              const statusText = rowView.statusLabel;
               return `
                 <div class="session-row-wrap">
                   <button class="session-row ${sel ? 'active' : ''}" type="button" data-action="select-run" data-run-id="${escapeHtml(r.id)}">
@@ -483,6 +446,12 @@
     const subs = run?.subagents || [];
     const wsName = workspaceFolderName(run?.workspace_path);
     const toolCount = (run?.events || []).filter((e) => e.type === 'tool_call').length;
+    // BUG-UI-SYNC-01：任务计数只认当前 run 的任务账本（view.showTaskCount 已校验归属），
+    // 未加载完就省略计数，绝不复用上一个 run 的任务数。
+    const view = currentRunView();
+    const taskTotal = view.showTaskCount ? view.totalTasks : 0;
+    const taskDone = view.showTaskCount ? view.doneTasks : 0;
+    const taskBlocked = view.showTaskCount ? view.blockedTasks : 0;
 
     const teamChips = PERSONAS.map((p) => {
       const matched = subs.filter((s) => p.types.includes(s.agent_type));
@@ -506,6 +475,11 @@
       <header class="tix-header">
         <div class="header-left">
           <span class="header-ws-chip">${icon('folder', 13)} <span>${escapeHtml(wsName)}</span></span>
+          ${taskTotal ? `
+            <span class="header-ws-chip" title="任务账本进度：${taskDone}/${taskTotal} 已完成">
+              <span class="task-badge is-${taskBlocked ? 'blocked' : 'done'}">${escapeHtml(taskBlocked ? TASK_STATUS_LABEL.blocked : TASK_STATUS_LABEL.done)}</span>
+              <span class="tix-mono">${taskDone}/${taskTotal}</span>
+            </span>` : ''}
           <span class="header-sep">/</span>
           <h1 class="header-session-title">${run ? escapeHtml(run.title) : 'Multi-JAgent 多智能体协同工作台'}</h1>
         </div>
@@ -592,6 +566,12 @@
                     ${icon('folder', 12)}
                     <span class="tix-mono">${escapeHtml(state.homeWorkspace.trim() ? workspaceFolderName(state.homeWorkspace) : '沙盒目录')}</span>
                   </button>
+                  <div class="chip-row" style="gap:3px;margin:0;" title="执行节奏档位">
+                    ${PACE_MODES.map((pm) => `<button class="file-chip ${state.homePace === pm.id ? 'active' : ''}" style="${state.homePace === pm.id ? 'background:var(--tix-accent);color:#fff;border-color:var(--tix-accent);' : ''}" type="button" data-action="set-home-pace" data-pace="${pm.id}" title="${escapeHtml(pm.desc)}">${escapeHtml(pm.label)}</button>`).join('')}
+                  </div>
+                  <button class="file-chip ${state.homePlanMode ? 'active' : ''}" style="${state.homePlanMode ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;' : ''}" type="button" data-action="toggle-home-plan" title="开启后先只读调研并输出执行计划，经你批准后再动手">
+                    <span>${state.homePlanMode ? '✓ Plan 先行' : 'Plan 先行'}</span>
+                  </button>
                 </div>
                 <div class="composer-right-tools">
                   <span class="model-chip">${escapeHtml(state.meta?.provider?.model || 'local')}</span>
@@ -619,11 +599,20 @@
   function renderChatView(run) {
     if (!run) return renderHomeView();
 
-    const active = isActive(run);
+    // BUG-UI-SYNC-01：底部状态栏 / 停止按钮 / 占位符与顶部徽章读同一个视图模型
+    const view = currentRunView();
+    const active = view.isActive;
     const totalTok = (run.input_tokens || 0) + (run.output_tokens || 0);
     const subs = run.subagents || [];
     const runningSubs = subs.filter((s) => s.status === 'running' || s.status === 'queued');
     const toolEvents = (run.events || []).filter((e) => e.type === 'tool_call');
+    const policyEvents = (run.events || []).filter((e) => e.type === 'policy_decision');
+    const gateBlockedEvents = (run.events || []).filter((e) => e.type === 'completion_gate_blocked');
+    // 审批 comment 回灌：tool_call 摘要里的 approval_comment（后端 _SUMMARY_KEYS 新增字段）
+    const commentedTools = toolEvents.filter((e) => {
+      const summary = e.data?.result || e.data?.summary || null;
+      return Boolean(summary && summary.approval_comment);
+    });
     const latestEvent = (run.events || []).filter((e) => e.type !== 'tool_call' && e.type !== 'llm_call').slice(-1)[0];
     const currentPerm = PERMISSION_MODES.find((m) => m.id === (run.permission_mode || 'workspace_write')) || PERMISSION_MODES[1];
 
@@ -660,7 +649,7 @@
                     <span class="subagent-meta">${escapeHtml(run.model)}</span>
                   </span>
                   <div class="chat-assistant-tools">
-                    ${subs.length ? `<button class="mini-pill" type="button" data-action="open-inspector-tab" data-tab="members"><span class="status-dot dot-${escapeHtml(run.status)}"></span><span>${subs.length} 个子代理协同</span></button>` : ''}
+                    ${subs.length ? `<button class="mini-pill" type="button" data-action="open-inspector-tab" data-tab="members"><span class="status-dot dot-${escapeHtml(view.dotClass)}"></span><span>${subs.length} 个子代理协同</span></button>` : ''}
                     <button class="file-chip" type="button" data-action="copy-msg" data-msg-idx="${idx}">${icon('copy', 12)} 复制</button>
                   </div>
                 </div>
@@ -696,6 +685,39 @@
                   </div>` : ''}
               </div>
             </details>` : ''}
+          ${run.status === 'awaiting_plan' ? `
+            <div class="tix-card" style="padding:14px 16px;border-color:#3b82f6;background:rgba(59,130,246,0.06);display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <strong style="font-size:13.5px;">📋 执行计划已就绪，等待你的批准</strong>
+                <span class="subagent-meta">当前未做任何修改</span>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="tix-btn primary" type="button" data-action="approve-plan" ${state.planActionSending ? 'disabled' : ''}>${state.planActionSending ? '正在启动…' : '✅ 批准并开始执行'}</button>
+                <input id="plan-revise-input" type="text" value="${escapeHtml(state.planReviseDraft)}" placeholder="如需调整计划，输入修改意见…" style="flex:1;min-width:180px;padding:6px 10px;border-radius:8px;border:1px solid var(--tix-border);background:var(--tix-surface);color:var(--tix-text);font-size:12.5px;" />
+                <button class="tix-btn" type="button" data-action="revise-plan" ${state.planActionSending ? 'disabled' : ''}>修改计划</button>
+              </div>
+            </div>` : ''}
+          ${gateBlockedEvents.length ? `<div class="chat-gate-blockers">${gateBlockedEvents.slice(-3).reverse().map((ev) => renderGateBlockedCard(ev)).join('')}</div>` : ''}
+          ${(policyEvents.length || commentedTools.length) ? `
+            <details class="inline-trace-card">
+              <summary class="inline-trace-sum tix-mono">
+                <span>策略判定 ${policyEvents.length} 次 · 审批理由 ${commentedTools.length} 条</span>
+                <span class="subagent-meta">点击展开</span>
+              </summary>
+              <div class="inline-trace-body">
+                ${policyEvents.slice(-8).reverse().map((ev) => `
+                  <div class="policy-hit-row">
+                    ${renderPolicyBadge(ev.data?.decision || 'allow')}
+                    <code class="tix-mono">${escapeHtml(ev.data?.rule_id || '')}</code>
+                    <span class="subagent-meta" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(ev.message)}</span>
+                  </div>`).join('')}
+                ${commentedTools.slice(-5).reverse().map((ev) => `
+                  <div class="policy-hit-row">
+                    <span class="task-evidence">审批理由：${escapeHtml(String((ev.data?.result || ev.data?.summary || {}).approval_comment || ''))}</span>
+                  </div>`).join('')}
+              </div>
+            </details>` : ''}
+          ${state.tasks.length ? `<div class="chat-task-dock">${renderTaskLedgerHtml(state.tasks)}</div>` : ''}
           ${run.error ? `<div class="chat-error-banner">${escapeHtml(run.error)}</div>` : ''}
         </div>
       </div>
@@ -709,7 +731,7 @@
               <span class="tix-mono">${escapeHtml(workspaceFolderName(run.workspace_path))}</span>
               <span class="ws-kind-pill">${String(run.workspace_path || '').includes('runs') ? '沙盒' : '本地'}</span>
               <span>·</span>
-              <span class="status-tag"><span class="status-dot dot-${escapeHtml(run.status)}"></span><span>${escapeHtml(STATUS_LABEL[run.status] || run.status)}</span></span>
+              <span class="status-tag"><span class="status-dot dot-${escapeHtml(view.dotClass)}"></span><span>${escapeHtml(view.statusLabel)}</span></span>
             </button>
             <button class="composer-ws-link" type="button" data-action="open-inspector-tab" data-tab="files">
               <span>代码工作区 (${state.wsFiles.length})</span>
@@ -720,7 +742,7 @@
             ${state.followupAttachments.length ? `
               <div class="chip-row">${state.followupAttachments.map((a) => `
                 <span class="file-chip">${escapeHtml(a.name)} (${formatBytes(a.size)}) <button type="button" class="chip-x" data-action="remove-attachment" data-target="chat" data-aid="${escapeHtml(a.id)}">×</button></span>`).join('')}</div>` : ''}
-            <textarea id="followup-input" rows="2" placeholder="${active ? '任务执行中，可点击右下角停止，或等待本轮完成后继续追问…' : '随心输入，继续追问或下达新要求（Enter 发送，Shift+Enter 换行）…'}" ${active ? 'disabled' : ''}>${escapeHtml(state.followupDraft)}</textarea>
+            <textarea id="followup-input" rows="2" placeholder="${active ? '任务运行中，可直接发送实时纠偏指令（Enter 发送，下一轮立即生效）…' : '随心输入，继续追问或下达新要求（Enter 发送，Shift+Enter 换行）…'}">${escapeHtml(state.followupDraft)}</textarea>
             <div class="composer-toolbar">
               <div class="composer-left-tools">
                 <button class="icon-btn is-bordered" type="button" data-action="open-directive" aria-label="新建任务" title="新建任务">${icon('plus', 14)}</button>
@@ -744,20 +766,27 @@
                         </button>`).join('')}
                     </div>` : ''}
                 </div>
+                <div class="chip-row" style="gap:3px;margin:0;" title="执行节奏档位">
+                  ${PACE_MODES.map((pm) => `<button class="file-chip ${state.chatPace === pm.id ? 'active' : ''}" style="${state.chatPace === pm.id ? 'background:var(--tix-accent);color:#fff;border-color:var(--tix-accent);' : ''}" type="button" data-action="set-chat-pace" data-pace="${pm.id}" title="${escapeHtml(pm.desc)}">${escapeHtml(pm.label)}</button>`).join('')}
+                </div>
+                <button class="file-chip ${state.chatPlanMode ? 'active' : ''}" style="${state.chatPlanMode ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;' : ''}" type="button" data-action="toggle-chat-plan" title="追问时先出计划并等我批准后再执行">
+                  <span>${state.chatPlanMode ? '✓ Plan' : 'Plan'}</span>
+                </button>
               </div>
               <div class="composer-right-tools">
                 <span class="model-chip">${escapeHtml(run.model)}</span>
                 ${active
-                  ? (state.stoppingRunId === run.id
-                    ? `<button class="btn-stop-pill" type="button" data-action="freeze-run" disabled>${icon('octagon', 12)} <span>正在停止…</span></button>`
-                    : `<button class="btn-stop-pill" type="button" data-action="freeze-run">${icon('octagon', 12)} <span>停止</span></button>`)
+                  ? `${state.stoppingRunId === run.id
+                      ? `<button class="btn-stop-pill" type="button" data-action="freeze-run" disabled>${icon('octagon', 12)} <span>正在停止…</span></button>`
+                      : `<button class="btn-stop-pill" type="button" data-action="freeze-run">${icon('octagon', 12)} <span>停止</span></button>`}
+                     <button class="btn-send-circle" type="submit" ${state.followupSending ? 'disabled' : ''} aria-label="发送实时纠偏" title="发送实时纠偏 (Enter)">${icon('send', 15)}</button>`
                   : `<button class="btn-send-circle" type="submit" ${state.followupSending ? 'disabled' : ''} aria-label="发送" title="发送 (Enter)">${icon('send', 15)}</button>`}
               </div>
             </div>
           </form>
         </div>
         <div class="composer-telemetry tix-mono">
-          <span>会话累计 ${conversation.length} 条对话 · ${subs.length} 个子代理 · ${toolEvents.length} 次工具调用</span>
+          <span>会话累计 ${conversation.length} 条对话 · ${subs.length} 个子代理 · ${toolEvents.length} 次工具调用${view.showTaskCount ? ` · 任务 ${view.doneTasks}/${view.totalTasks}` : ''}</span>
           <span>耗时 ${escapeHtml(formatDurationRun(run))} · ${formatNumber(totalTok)} tok</span>
         </div>
       </footer>`;
@@ -1213,12 +1242,58 @@
     state.toastTimer = setTimeout(() => { region.innerHTML = ''; }, 3000);
   }
 
+  // --- SSE 断线自动重连（指数退避）----------------------------------------
+  // 退避基数：1s → 2s → 4s → 8s → 上限 15s；连接成功（onopen）后重置回 1s。
+  const STREAM_RETRY_BASE = 1000;
+  const STREAM_RETRY_MAX = 15000;
+  // 后端终态：这些状态不会再产出新事件，断线后不应再重连。
+  const STREAM_TERMINAL_STATUSES = ['completed', 'failed', 'interrupted', 'cancelled'];
+  // 页面卸载后停止重连（避免关闭标签页后仍留着"幽灵流"定时器）。
+  let pageUnloaded = false;
+
+  function streamRunIsTerminal(run) {
+    if (!run) return true;
+    return STREAM_TERMINAL_STATUSES.indexOf(run.status) !== -1;
+  }
+
+  function clearStreamReconnect() {
+    if (state.streamReconnectTimer) {
+      clearTimeout(state.streamReconnectTimer);
+      state.streamReconnectTimer = null;
+    }
+    state.streamReconnectRunId = null;
+  }
+
+  function scheduleStreamReconnect(runId) {
+    if (pageUnloaded) return;
+    if (state.streamReconnectTimer) return;
+    // 只对"仍是当前会话 + 仍非终态"的 run 重连，其余情况直接放弃。
+    if (state.selectedRunId !== runId) return;
+    const run = state.currentRun;
+    if (!run || run.id !== runId || streamRunIsTerminal(run)) return;
+    const delay = Math.min(state.streamRetryDelay || STREAM_RETRY_BASE, STREAM_RETRY_MAX);
+    state.streamRetryDelay = Math.min(delay * 2, STREAM_RETRY_MAX);
+    state.streamReconnectRunId = runId;
+    state.streamReconnectTimer = setTimeout(() => {
+      state.streamReconnectTimer = null;
+      state.streamReconnectRunId = null;
+      if (pageUnloaded) return;
+      if (state.selectedRunId !== runId) return;
+      const cur = state.currentRun;
+      if (!cur || cur.id !== runId || streamRunIsTerminal(cur)) return;
+      attachStream(runId);
+    }, delay);
+  }
+
   function closeStream() {
     if (state.eventSource) {
       state.eventSource.close();
       state.eventSource = null;
     }
     state.streamRunId = null;
+    // 语义补充（不改变既有调用方的预期）：关闭连接时一并取消 pending 的重连定时器，
+    // 这样切换 run / 视图卸载 / run 终态 / 删除会话都不再留下"幽灵流"。
+    clearStreamReconnect();
   }
 
   function emptyLiveStream() {
@@ -1244,6 +1319,8 @@
     state.wsFiles = [];
     state.checkpoints = [];
     state.pendingApprovals = [];
+    state.tasks = [];
+    state.tasksLoadedForRun = null;
     state.gitInfo = null;
     state.gitDiffOpen = false;
     state.expandedDiffs = {};
@@ -1282,9 +1359,13 @@
         <div class="approval-head">
           ${icon('shieldAlert', 15)}
           <strong>高危操作等待审批 · ${escapeHtml(apr.reason)}</strong>
+          ${renderPolicyBadge(apr.decision || 'ask', apr.rule_id || '')}
           <span class="subagent-meta">${escapeHtml(apr.agent_label || apr.agent_id)} · ${escapeHtml(apr.tool)}</span>
         </div>
         <pre class="approval-preview">${escapeHtml(apr.preview || '')}</pre>
+        <textarea class="approval-comment" rows="1" maxlength="500"
+          data-comment-for="${escapeHtml(apr.approval_id)}"
+          placeholder="可选：填写审批意见（会回传给 Agent）"></textarea>
         <div class="approval-actions">
           <button class="btn-primary" type="button" data-action="resolve-approval" data-aid="${escapeHtml(apr.approval_id)}" data-decision="allow_once">允许一次</button>
           <button class="btn-ghost" type="button" data-action="resolve-approval" data-aid="${escapeHtml(apr.approval_id)}" data-decision="allow_session">本会话同类放行</button>
@@ -1304,10 +1385,22 @@
     if (typeof EventSource === 'undefined') return;
     if (state.streamRunId === runId && state.eventSource) return;
     closeStream();
-    const after = (state.currentRun?.events?.slice(-1)[0]?.id) || 0;
+    // 游标归属校验：换了 run 就重置游标与退避，避免用上一个会话的事件序号拉流
+    if (state.streamCursorRunId !== runId) {
+      state.streamCursorRunId = runId;
+      state.streamLastEventId = 0;
+      state.streamRetryDelay = STREAM_RETRY_BASE;
+    }
+    // 重连时用 SSE 已收到的 lastEventId 作为 after= 游标，不回退到 0（否则重复回放全量事件）
+    const after = state.streamLastEventId || (state.currentRun?.events?.slice(-1)[0]?.id) || 0;
     const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events/stream?after=${after}`);
     state.eventSource = es;
     state.streamRunId = runId;
+    es.onopen = () => {
+      if (state.streamRunId !== runId) return;
+      // 握手成功：退避重置回 1s（长任务里网络抖动后不会一直卡在 15s）
+      state.streamRetryDelay = STREAM_RETRY_BASE;
+    };
     es.addEventListener('live_delta', (evt) => {
       if (state.selectedRunId !== runId) return;
       try {
@@ -1331,6 +1424,10 @@
     });
     es.onmessage = (evt) => {
       if (state.selectedRunId !== runId) return;
+      // 服务端为每条事件写了 `id:`，EventSource 会把它放在 evt.lastEventId 上；
+      // 记下来作为断线重连的 after= 游标。
+      const seq = Number(evt && evt.lastEventId);
+      if (!Number.isNaN(seq) && seq > state.streamLastEventId) state.streamLastEventId = seq;
       try {
         const ev = JSON.parse(evt.data);
         if (ev.type === 'approval_required' || ev.type === 'approval_resolved') {
@@ -1364,6 +1461,9 @@
     es.onerror = () => {
       if (state.streamRunId !== runId) return;
       closeStream();
+      // 网络抖动 / 后端重启：指数退避自动重连（1000 → 2000 → 4000 → 8000 → 上限 15000ms），
+      // 重连 URL 带上 after=<lastEventId>，不丢事件。终态 run 与页面卸载后不重连。
+      scheduleStreamReconnect(runId);
     };
   }
 
@@ -1581,6 +1681,8 @@
         state.wsFiles = cached.files || [];
         state.checkpoints = cached.checkpoints || [];
         state.pendingApprovals = cached.approvals || [];
+        state.tasks = cached.tasks || [];
+        state.tasksLoadedForRun = cached.tasks ? runId : null;
         state.gitInfo = cached.gitInfo || null;
         state.filesLoadedForRun = cached.files ? runId : null;
         state.gitLoadedForRun = cached.gitInfo ? runId : null;
@@ -1632,17 +1734,23 @@
       const needRunsRefresh = silent || !sidebarRow || sidebarRow.status !== run.status;
       Promise.all([
         api(`/api/runs/${encodeURIComponent(runId)}/files`, signal ? { signal } : {}).catch(() => null),
+        api(`/api/runs/${encodeURIComponent(runId)}/tasks`, signal ? { signal } : {}).catch(() => null),
         api(`/api/runs/${encodeURIComponent(runId)}/checkpoints`, signal ? { signal } : {}).catch(() => null),
         isActive(run) ? api(`/api/runs/${encodeURIComponent(runId)}/approvals`, signal ? { signal } : {}).catch(() => []) : Promise.resolve([]),
         needGit ? api(`/api/runs/${encodeURIComponent(runId)}/git`, signal ? { signal } : {}).catch(() => null) : Promise.resolve(undefined),
         needRunsRefresh ? api('/api/runs?limit=60', signal ? { signal } : {}).catch(() => null) : Promise.resolve(null),
-      ]).then(async ([files, checkpoints, approvals, gitInfo, runs]) => {
+      ]).then(async ([files, tasks, checkpoints, approvals, gitInfo, runs]) => {
         if (state.selectedRunId !== runId) return;
         let changed = false;
         if (Array.isArray(files)) {
           if (files.length !== state.wsFiles.length) changed = true;
           state.wsFiles = files;
           state.filesLoadedForRun = runId;
+        }
+        if (Array.isArray(tasks)) {
+          if (tasks.length !== state.tasks.length) changed = true;
+          state.tasks = tasks;
+          state.tasksLoadedForRun = runId;
         }
         if (Array.isArray(checkpoints)) {
           if (checkpoints.length !== state.checkpoints.length) changed = true;
@@ -1664,6 +1772,7 @@
         cacheRunEntry(runId, {
           run: state.currentRun,
           files: state.wsFiles,
+          tasks: state.tasks,
           checkpoints: state.checkpoints,
           approvals: state.pendingApprovals,
           gitInfo: state.gitInfo,
@@ -1681,6 +1790,93 @@
       console.error('[selectRun]', err);
       if (!silent) showToast(err.message);
     }
+  }
+
+  /* ============================================================================
+     Sprint 3 / BUG-UI-SYNC-01：外部追问 / 后端重启后的状态自动同步
+     ----------------------------------------------------------------------------
+     现象：同一会话被 API/CLI 续跑（followup / resume）或后端重启后，前端本地仍停在旧的
+     failed 快照 —— 顶部徽章显示「已完成 4/9」、左侧列表与底部状态栏却显示「失败」，
+     对话流停在旧红框不拉新消息。
+     方案：焦点 / 可见性 / bfcache 恢复 / 低频轮询触发 syncSelectedRun()，先用纯函数
+     needsResync 做轻量比对，确认有变化才走 selectRun 的重活（六请求 + 重渲染），
+     再按 shouldResubscribe / shouldCloseStream 修正 SSE 订阅。
+     ============================================================================ */
+
+  // 同步失败只打一次控制台告警（60s 节流），绝不弹 toast 刷屏
+  function warnSyncFailure(err) {
+    const now = Date.now();
+    if (now - state.syncWarnAt < 60000) return;
+    state.syncWarnAt = now;
+    console.warn('[ui-sync] 状态同步失败（稍后静默重试）：', (err && err.message) || err);
+  }
+
+  // 把详情里的最新 status 写回左侧列表那一行，避免「列表说失败、详情说执行中」
+  function syncRunsRow(run) {
+    if (!run || !run.id) return;
+    const list = state.runs || [];
+    const idx = list.findIndex((r) => r.id === run.id);
+    if (idx === -1) return;
+    const prev = list[idx];
+    if (!prev) return;
+    if (prev.status === run.status && prev.updated_at === run.updated_at && prev.title === run.title) return;
+    const next = list.slice();
+    next[idx] = { ...prev, status: run.status, updated_at: run.updated_at, title: run.title, error: run.error || null };
+    state.runs = next;
+  }
+
+  // 按后端真实状态修正 SSE 订阅：活动态必须重新订阅（本地终态也要），终态则关流并清重连定时器
+  function reconcileStream(runId, remoteRun) {
+    const cur = state.currentRun && state.currentRun.id === runId ? state.currentRun : null;
+    const target = cur || remoteRun || null;
+    if (!target) return;
+    if (isActiveStatus(target.status)) {
+      if (shouldResubscribe(cur, target, Boolean(state.eventSource), state.streamRunId, runId)) {
+        attachStream(runId);
+      }
+      return;
+    }
+    if (shouldCloseStream(target, Boolean(state.eventSource), state.streamRunId, runId)) {
+      closeStream(); // 内含 clearStreamReconnect()，不留"幽灵流"
+    }
+  }
+
+  /* 拉后端真值并与本地快照比对；只在「确实变了」时做重活。
+   * light=true（轮询用）只发 GET /api/runs/{id} 一条做轻量比对。
+   */
+  async function syncSelectedRun({ reason = 'poll', light = false } = {}) {
+    const runId = state.selectedRunId;
+    if (!runId || state.syncInFlight || pageUnloaded) return false;
+    state.syncInFlight = true; // 防重入
+    let remote = null;
+    let remoteTasks = null;
+    try {
+      remote = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      if (state.selectedRunId !== runId) return false;
+      if (!light) {
+        remoteTasks = await api(`/api/runs/${encodeURIComponent(runId)}/tasks`).catch(() => null);
+      }
+    } catch (err) {
+      warnSyncFailure(err);
+      return false;
+    } finally {
+      state.syncInFlight = false;
+    }
+    if (state.selectedRunId !== runId) return false;
+
+    const localRun = state.currentRun && state.currentRun.id === runId ? state.currentRun : null;
+    const changed = needsResync(localRun, remote, state.tasks, Array.isArray(remoteTasks) ? remoteTasks : null);
+    if (!changed) {
+      // 无变化：只兜底修正 SSE 订阅（例如本地仍 active 但连接已丢）
+      reconcileStream(runId, remote);
+      return false;
+    }
+    // 有变化：重活一次到位 —— 详情 + 文件/任务/检查点/审批/git/列表 六请求 + 重渲染 + SSE 重建
+    syncRunsRow(remote);
+    state.lastRenderSig = ''; // 强制本轮重渲染（任务账本变化不进 runSignature）
+    await selectRun(runId, { silent: true });
+    reconcileStream(runId, remote);
+    return true;
   }
 
   async function refreshAll(preferRunId = null) {
@@ -1918,6 +2114,59 @@
     } else if (act === 'toggle-perm-menu') {
       state.permMenuOpen = !state.permMenuOpen;
       render();
+    } else if (act === 'set-home-pace') {
+      state.homePace = t.dataset.pace || 'standard';
+      render();
+    } else if (act === 'toggle-home-plan') {
+      state.homePlanMode = !state.homePlanMode;
+      render();
+    } else if (act === 'set-chat-pace') {
+      state.chatPace = t.dataset.pace || 'standard';
+      render();
+    } else if (act === 'toggle-chat-plan') {
+      state.chatPlanMode = !state.chatPlanMode;
+      render();
+    } else if (act === 'approve-plan' && state.currentRun) {
+      const rid = state.currentRun.id;
+      state.planActionSending = true;
+      render();
+      try {
+        await api(`/api/runs/${encodeURIComponent(rid)}/plan/approve`, {
+          method: 'POST',
+          body: JSON.stringify({ note: state.planReviseDraft.trim() }),
+        });
+        state.planReviseDraft = '';
+        state.planActionSending = false;
+        showToast('已批准执行计划，开始正式执行');
+        await refreshAll(rid);
+      } catch (err) {
+        state.planActionSending = false;
+        showToast(err.message);
+        render();
+      }
+    } else if (act === 'revise-plan' && state.currentRun) {
+      const rid = state.currentRun.id;
+      const fb = state.planReviseDraft.trim();
+      if (!fb) {
+        showToast('请先输入修改计划的意见');
+        return;
+      }
+      state.planActionSending = true;
+      render();
+      try {
+        await api(`/api/runs/${encodeURIComponent(rid)}/plan/revise`, {
+          method: 'POST',
+          body: JSON.stringify({ feedback: fb }),
+        });
+        state.planReviseDraft = '';
+        state.planActionSending = false;
+        showToast('已提交修改意见，正在重新规划');
+        await refreshAll(rid);
+      } catch (err) {
+        state.planActionSending = false;
+        showToast(err.message);
+        render();
+      }
     } else if (act === 'set-perm-mode' && state.currentRun) {
       const mode = t.dataset.mode;
       state.permMenuOpen = false;
@@ -2095,9 +2344,13 @@
       const aid = t.dataset.aid;
       const decision = t.dataset.decision;
       try {
+        // 选择器中的 approval_id 先过滤非法字符，避免属性选择器注入
+        const safeAid = String(aid || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const box = safeAid ? document.querySelector(`[data-comment-for="${safeAid}"]`) : null;
+        const comment = box ? String(box.value || '').slice(0, 500) : '';
         await api(`/api/runs/${encodeURIComponent(state.currentRun.id)}/approvals/${encodeURIComponent(aid)}`, {
           method: 'POST',
-          body: JSON.stringify({ decision }),
+          body: JSON.stringify({ decision, comment }),
         });
         state.pendingApprovals = state.pendingApprovals.filter((a) => a.approval_id !== aid);
         showToast(decision === 'deny' ? '已拒绝该操作' : '已批准继续执行');
@@ -2393,6 +2646,7 @@
     const id = e.target.id;
     if (id === 'followup-input') state.followupDraft = e.target.value;
     else if (id === 'home-input') state.homeDraft = e.target.value;
+    else if (id === 'plan-revise-input') state.planReviseDraft = e.target.value;
     else if (id === 'home-ws') state.homeWorkspace = e.target.value;
     else if (id === 'ws-picker-input') state.wsPicker.pathInput = e.target.value;
     else if (id === 'mem-content-inp') state.extModal.memDraft = e.target.value;
@@ -2463,6 +2717,8 @@
             goal,
             workspace_path: state.homeWorkspace.trim() || null,
             permission_mode: state.homePermission || 'workspace_write',
+            pace_mode: state.homePace || 'standard',
+            plan_mode: Boolean(state.homePlanMode),
             attachment_ids: state.homeAttachments.map((a) => a.id),
           }),
         });
@@ -2550,13 +2806,26 @@
       state.scrollChatToBottom = true;
       render();
       try {
-        await api(`/api/runs/${encodeURIComponent(runId)}/followup`, {
-          method: 'POST',
-          body: JSON.stringify({ message: msg, attachment_ids: attIds }),
-        });
+        const runningNow = isActive(state.currentRun);
+        if (runningNow) {
+          await api(`/api/runs/${encodeURIComponent(runId)}/steer`, {
+            method: 'POST',
+            body: JSON.stringify({ message: msg }),
+          });
+        } else {
+          await api(`/api/runs/${encodeURIComponent(runId)}/followup`, {
+            method: 'POST',
+            body: JSON.stringify({
+              message: msg,
+              pace_mode: state.chatPace || 'standard',
+              plan_mode: Boolean(state.chatPlanMode),
+              attachment_ids: attIds,
+            }),
+          });
+        }
         if (state.selectedRunId === runId) {
           state.followupSending = false;
-          showToast('已发送给 Multi-JAgent');
+          showToast(runningNow ? '已发送实时纠偏，下一轮立即生效' : '已发送给 Multi-JAgent');
           await refreshAll(runId);
         } else {
           // 用户在请求期间切走了：只更新侧栏，不要把他拉回旧会话。
@@ -2736,5 +3005,40 @@
     if (m) selectRun(decodeURIComponent(m[1]), { silent: true });
   });
 
+  // 页面卸载/进入 bfcache 时停止 SSE 重连（防"幽灵流"）；回到页面后按需重新接管。
+  window.addEventListener('pagehide', () => {
+    pageUnloaded = true;
+    clearStreamReconnect();
+  });
+  window.addEventListener('pageshow', () => {
+    pageUnloaded = false;
+    const rid = state.selectedRunId;
+    if (!rid) return;
+    // BUG-UI-SYNC-01：不再用 streamRunIsTerminal(cur) 直接 return —— 本地以为已终态时，
+    // 后端可能已被 API/CLI 续跑（followup / resume）或重启后继续执行，必须走同步再决定
+    // 是否重订阅 SSE。
+    syncSelectedRun({ reason: 'pageshow' });
+  });
+
+  // 回到标签页 / 窗口获得焦点：立即对齐一次后端状态
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') syncSelectedRun({ reason: 'visibility' });
+  });
+  window.addEventListener('focus', () => {
+    syncSelectedRun({ reason: 'focus' });
+  });
+
+  // 低频后台轮询：仅在页面可见且存在选中会话时执行；document.hidden 时跳过避免空转。
+  // 轮询只发一条 GET /api/runs/{id} 做轻量比对，有变化才做重活。
+  function startSyncPolling() {
+    if (state.syncTimer) return;
+    state.syncTimer = setInterval(() => {
+      if (pageUnloaded || document.hidden) return;
+      if (!state.selectedRunId) return;
+      syncSelectedRun({ reason: 'poll', light: true });
+    }, SYNC_POLL_MS);
+  }
+
+  startSyncPolling();
   boot();
 })();

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import threading
 import time
@@ -11,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+from .sandbox import build_sanitized_env
 
 _PROTOCOL_VERSION = "2024-11-05"
 
@@ -301,7 +302,7 @@ class _StdioMCPConn:
         if not command:
             raise ValueError("stdio MCP 配置缺少 command")
         args = [str(a) for a in (self.spec.get("args") or [])]
-        env = os.environ.copy()
+        env = build_sanitized_env()
         extra_env = self.spec.get("env")
         if isinstance(extra_env, dict):
             for k, v in extra_env.items():

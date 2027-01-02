@@ -6,9 +6,9 @@ import fnmatch
 import hashlib
 import os
 import re
-import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -46,6 +46,112 @@ _ARTIFACT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
 _MAX_FILE_BYTES = 1_500_000
 _IGNORED_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache", ".git", "data", ".venv", "venv", "node_modules"}
+_BINARY_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".ico",
+        ".bmp",
+        ".svg",
+        ".pdf",
+        ".zip",
+        ".gz",
+        ".tar",
+        ".7z",
+        ".rar",
+        ".db",
+        ".sqlite",
+        ".sqlite3",
+        ".pyc",
+        ".pyo",
+        ".exe",
+        ".dll",
+        ".so",
+        ".dylib",
+        ".woff",
+        ".woff2",
+        ".ttf",
+        ".otf",
+        ".mp3",
+        ".mp4",
+        ".mov",
+        ".avi",
+        ".bin",
+    }
+)
+
+
+class _GitIgnoreRules:
+    """Lightweight compiled .gitignore matcher for fast native os.scandir traversal."""
+
+    __slots__ = ("dir_names", "base_globs", "rel_globs")
+
+    def __init__(self, dir_names: set[str], base_globs: list[str], rel_globs: list[str]) -> None:
+        self.dir_names = dir_names
+        self.base_globs = base_globs
+        self.rel_globs = rel_globs
+
+    def matches_dir(self, name: str, rel_posix: str) -> bool:
+        if name in self.dir_names:
+            return True
+        if any(fnmatch.fnmatch(name, pat) for pat in self.base_globs):
+            return True
+        if self.rel_globs:
+            return any(fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(rel_posix + "/", pat) for pat in self.rel_globs)
+        return False
+
+    def matches_file(self, name: str, rel_posix: str) -> bool:
+        if any(fnmatch.fnmatch(name, pat) for pat in self.base_globs):
+            return True
+        if self.rel_globs:
+            return any(fnmatch.fnmatch(rel_posix, pat) for pat in self.rel_globs)
+        return False
+
+
+def _load_gitignore_rules(base_dir: Path) -> _GitIgnoreRules | None:
+    """Find nearest .git/.gitignore up the tree and compile ignore rules in <0.5ms."""
+    cur = base_dir
+    gitignore_path: Path | None = None
+    for _ in range(8):
+        cand = cur / ".gitignore"
+        if cand.is_file():
+            gitignore_path = cand
+            break
+        if (cur / ".git").exists() or cur.parent == cur:
+            break
+        cur = cur.parent
+    if gitignore_path is None:
+        return None
+    try:
+        raw = gitignore_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    dir_names: set[str] = set()
+    base_globs: list[str] = []
+    rel_globs: list[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("!"):
+            continue
+        is_dir_only = s.endswith("/")
+        clean = s.strip("/")
+        if not clean:
+            continue
+        if "/" in clean:
+            rel_globs.append(clean)
+        elif is_dir_only and not any(ch in clean for ch in "*?["):
+            dir_names.add(clean)
+        else:
+            if is_dir_only:
+                dir_names.add(clean)
+            base_globs.append(clean)
+    if not (dir_names or base_globs or rel_globs):
+        return None
+    return _GitIgnoreRules(dir_names, base_globs, rel_globs)
 _OMITTED_HINTS = (
     "此处从历史中省略",
     "content omitted from history",
@@ -228,7 +334,9 @@ class Workspace:
         if "*" in write_scope:
             return
         for raw_prefix in write_scope:
-            prefix = raw_prefix.strip().replace("\\", "/").lstrip("./")
+            prefix = raw_prefix.strip().replace("\\", "/")
+            while prefix.startswith("./"):
+                prefix = prefix[2:]
             if not prefix:
                 continue
             if prefix == "*" or relative == prefix:
@@ -319,6 +427,63 @@ class Workspace:
             record = self._write_resolved(path, relative, updated)
         return {**record, "replacements": replacements}
 
+    def multi_edit_text_scoped(
+        self,
+        relative_path: str,
+        edits: list[dict[str, Any]],
+        write_scope: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """Atomically apply multiple sequential replacements to a single file."""
+        if not isinstance(edits, list) or not edits:
+            raise StorageError("edits 不能为空列表")
+        path, relative = self._resolve(relative_path)
+        self._check_write_scope(relative, write_scope)
+        with self._lock:
+            if not path.is_file():
+                raise StorageError(f"文件不存在: {relative}")
+            current = path.read_text(encoding="utf-8", errors="replace")
+            total_replacements = 0
+            for idx, item in enumerate(edits, start=1):
+                if not isinstance(item, dict):
+                    raise StorageError(f"edits[{idx}] 必须是对象")
+                old_text = item.get("old_text")
+                new_text = item.get("new_text")
+                replace_all = bool(item.get("replace_all", False))
+                if not isinstance(old_text, str) or not old_text:
+                    raise StorageError(f"edits[{idx}].old_text 不能为空")
+                if not isinstance(new_text, str):
+                    raise StorageError(f"edits[{idx}].new_text 必须是字符串")
+                _reject_omitted_placeholder(new_text, "文件")
+                count = current.count(old_text)
+                if count == 0:
+                    orig_lines = current.splitlines(keepends=True)
+                    old_lines = old_text.splitlines()
+                    matched_fallback = False
+                    if old_lines and not replace_all:
+                        stripped_old = [line.rstrip() for line in old_lines]
+                        matches: list[tuple[int, int]] = []
+                        n = len(stripped_old)
+                        for line_idx in range(0, len(orig_lines) - n + 1):
+                            window = [orig_lines[line_idx + j].rstrip("\r\n").rstrip() for j in range(n)]
+                            if window == stripped_old:
+                                matches.append((line_idx, line_idx + n))
+                        if len(matches) == 1:
+                            start_i, end_i = matches[0]
+                            had_nl = orig_lines[end_i - 1].endswith(("\n", "\r"))
+                            rep = new_text + ("\n" if had_nl and not new_text.endswith("\n") else "")
+                            current = "".join(orig_lines[:start_i]) + rep + "".join(orig_lines[end_i:])
+                            total_replacements += 1
+                            matched_fallback = True
+                    if not matched_fallback:
+                        raise StorageError(f"edits[{idx}] 在 {relative} 中未找到匹配的 old_text")
+                elif count > 1 and not replace_all:
+                    raise StorageError(f"edits[{idx}] 在 {relative} 中匹配到 {count} 处，请提供更多上下文或设 replace_all=true")
+                else:
+                    current = current.replace(old_text, new_text) if replace_all else current.replace(old_text, new_text, 1)
+                    total_replacements += count if replace_all else 1
+            record = self._write_resolved(path, relative, current)
+        return {**record, "edits_applied": len(edits), "replacements": total_replacements}
+
     def delete_file_scoped(self, relative_path: str, write_scope: tuple[str, ...]) -> dict[str, Any]:
         path, relative = self._resolve(relative_path)
         self._check_write_scope(relative, write_scope)
@@ -401,32 +566,115 @@ class Workspace:
             candidates = self.list_files(limit=1000)
 
         limit = max(1, min(int(max_matches), 200))
-        matches: list[dict[str, Any]] = []
-        truncated = False
+        filtered_paths: list[tuple[str, Path]] = []
         for item in candidates:
             rel = item["path"]
             if not dir_mode and norm_prefix and not rel.startswith(norm_prefix):
                 continue
             if glob and not fnmatch.fnmatch(rel, glob) and not PurePosixPath(rel).match(glob):
                 continue
+            ext = os.path.splitext(rel)[1].lower()
+            if ext in _BINARY_EXTENSIONS:
+                continue
             file_path = Path(rel) if Path(rel).is_absolute() else (self.root / rel)
-            if not file_path.is_file() and dir_mode:
-                file_path = base_dir / rel
+            if dir_mode and not Path(rel).is_absolute():
+                alt = base_dir / rel
+                if alt.is_file():
+                    file_path = alt
+            filtered_paths.append((rel, file_path))
+
+        b_regex: re.Pattern[bytes] | None = None
+        if pattern.isascii():
+            try:
+                b_regex = re.compile(pattern.encode("ascii"), flags)
+            except re.error:
+                b_regex = None
+
+        def _scan_one(entry: tuple[str, Path]) -> list[dict[str, Any]]:
+            rel, file_path = entry
             try:
                 raw = file_path.read_bytes()
             except OSError:
-                continue
-            if b"\x00" in raw[:4096]:
-                continue
+                return []
+            if not raw or b"\x00" in raw[:4096]:
+                return []
+            file_hits: list[dict[str, Any]] = []
+            if b_regex is not None:
+                if b_regex.search(raw) is None:
+                    return []
+                line_no = 1
+                prev_pos = 0
+                last_line_start = -1
+                for m in b_regex.finditer(raw):
+                    start = m.start()
+                    line_no += raw.count(b"\n", prev_pos, start)
+                    prev_pos = start
+                    ls = raw.rfind(b"\n", 0, start) + 1
+                    if ls == last_line_start:
+                        continue
+                    last_line_start = ls
+                    le = raw.find(b"\n", start)
+                    if le == -1:
+                        le = len(raw)
+                    line_bytes = raw[ls:le].rstrip(b"\r")
+                    file_hits.append(
+                        {
+                            "path": rel,
+                            "line": line_no,
+                            "text": line_bytes.decode("utf-8", errors="replace")[:300],
+                        }
+                    )
+                    if len(file_hits) >= limit:
+                        break
+                return file_hits
+
             text = raw.decode("utf-8", errors="replace")
-            for line_no, line in enumerate(text.splitlines(), start=1):
-                if regex.search(line):
-                    matches.append({"path": rel, "line": line_no, "text": line[:300]})
-                    if len(matches) >= limit:
+            if regex.search(text) is None:
+                return []
+            line_no = 1
+            prev_pos = 0
+            last_line_start = -1
+            for m in regex.finditer(text):
+                start = m.start()
+                line_no += text.count("\n", prev_pos, start)
+                prev_pos = start
+                ls = text.rfind("\n", 0, start) + 1
+                if ls == last_line_start:
+                    continue
+                last_line_start = ls
+                le = text.find("\n", start)
+                if le == -1:
+                    le = len(text)
+                file_hits.append({"path": rel, "line": line_no, "text": text[ls:le].rstrip("\r")[:300]})
+                if len(file_hits) >= limit:
+                    break
+            return file_hits
+
+        matches: list[dict[str, Any]] = []
+        truncated = False
+        if len(filtered_paths) >= 24:
+            workers = min(8, os.cpu_count() or 4)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for file_hits in pool.map(_scan_one, filtered_paths):
+                    if not file_hits:
+                        continue
+                    remaining = limit - len(matches)
+                    if len(file_hits) >= remaining:
+                        matches.extend(file_hits[:remaining])
                         truncated = True
                         break
-            if truncated:
-                break
+                    matches.extend(file_hits)
+        else:
+            for entry in filtered_paths:
+                file_hits = _scan_one(entry)
+                if not file_hits:
+                    continue
+                remaining = limit - len(matches)
+                if len(file_hits) >= remaining:
+                    matches.extend(file_hits[:remaining])
+                    truncated = True
+                    break
+                matches.extend(file_hits)
         return {"pattern": pattern, "count": len(matches), "truncated": truncated, "matches": matches}
 
     def glob_files(self, pattern: str, *, path: str = "", limit: int = 200) -> list[dict[str, Any]]:
@@ -510,55 +758,6 @@ class Workspace:
         files.sort(key=lambda f: f["path"].lower())
         return (dirs + files)[: max(1, limit)]
 
-    def _git_list_files(
-        self,
-        base_dir: Path,
-        *,
-        limit: int,
-        max_depth: int | None,
-        timeout_s: float,
-    ) -> list[dict[str, Any]] | None:
-        try:
-            proc = subprocess.run(
-                ["git", "-C", str(base_dir), "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-                capture_output=True,
-                timeout=max(0.05, timeout_s),
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if proc.returncode != 0:
-            return None
-        items: list[dict[str, Any]] = []
-        for raw_rel in proc.stdout.split(b"\x00"):
-            if not raw_rel:
-                continue
-            rel_str = raw_rel.decode("utf-8", errors="replace")
-            if rel_str.endswith(".multij-agent.tmp"):
-                continue
-            parts = rel_str.split("/")
-            if any(part in _IGNORED_DIRS for part in parts[:-1]):
-                continue
-            if max_depth is not None and len(parts) > max_depth:
-                continue
-            item_path = base_dir / rel_str
-            try:
-                if not item_path.is_file():
-                    continue
-                stat = item_path.stat()
-            except OSError:
-                continue
-            display_path = (
-                item_path.relative_to(self.root).as_posix()
-                if item_path.is_relative_to(self.root)
-                else item_path.as_posix()
-            )
-            items.append({"path": display_path, "size": stat.st_size})
-            if len(items) >= limit:
-                break
-        items.sort(key=lambda x: x["path"].lower())
-        return items
-
     def list_files(
         self,
         limit: int = 250,
@@ -569,57 +768,62 @@ class Workspace:
         max_dirs_scanned: int = 2000,
     ) -> list[dict[str, Any]]:
         base_dir, _ = self._resolve_dir(path)
-        if timeout_ms > 0:
-            git_items = self._git_list_files(
-                base_dir,
-                limit=limit,
-                max_depth=max_depth,
-                timeout_s=timeout_ms / 1000.0,
-            )
-            if git_items is not None:
-                return git_items
-
+        ignore_rules = _load_gitignore_rules(base_dir)
         items: list[dict[str, Any]] = []
         dirs_scanned = 0
         deadline = time.monotonic() + max(0.05, timeout_ms / 1000.0)
-        for dirpath, dirnames, filenames in os.walk(
-            base_dir,
-            topdown=True,
-            onerror=lambda _err: None,
-            followlinks=False,
-        ):
+        # Stack items: (dir_path, rel_prefix_posix, depth)
+        stack: list[tuple[Path, str, int]] = [(base_dir, "", 0)]
+        root_resolved = self.root
+
+        while stack:
+            cur_dir, rel_prefix, depth = stack.pop()
             dirs_scanned += 1
             if dirs_scanned > max_dirs_scanned or time.monotonic() >= deadline:
                 break
-            rel_dir = Path(dirpath).relative_to(base_dir)
-            depth = 0 if rel_dir == Path(".") else len(rel_dir.parts)
-            if max_depth is not None and depth + 1 >= max_depth:
-                dirnames[:] = []
-            else:
-                dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
-            for fname in sorted(filenames):
-                if fname.endswith(".multij-agent.tmp"):
-                    continue
-                item_path = Path(dirpath) / fname
-                try:
-                    if not item_path.is_file():
-                        continue
-                    stat = item_path.stat()
-                except OSError:
-                    continue
-                display_path = (
-                    item_path.relative_to(self.root).as_posix()
-                    if item_path.is_relative_to(self.root)
-                    else item_path.as_posix()
-                )
-                items.append(
-                    {
-                        "path": display_path,
-                        "size": stat.st_size,
-                    }
-                )
-                if len(items) >= limit:
-                    return items
+            try:
+                with os.scandir(cur_dir) as it:
+                    sub_dirs: list[tuple[Path, str, int]] = []
+                    cur_files: list[tuple[str, str, int]] = []
+                    for entry in it:
+                        name = entry.name
+                        if name.endswith(".multij-agent.tmp"):
+                            continue
+                        rel_posix = f"{rel_prefix}/{name}" if rel_prefix else name
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                if name in _IGNORED_DIRS:
+                                    continue
+                                if ignore_rules is not None and ignore_rules.matches_dir(name, rel_posix):
+                                    continue
+                                if max_depth is None or depth + 1 < max_depth:
+                                    sub_dirs.append((Path(entry.path), rel_posix, depth + 1))
+                            elif entry.is_file(follow_symlinks=False):
+                                if ignore_rules is not None and ignore_rules.matches_file(name, rel_posix):
+                                    continue
+                                st = entry.stat(follow_symlinks=False)
+                                entry_path = Path(entry.path)
+                                display_path = (
+                                    entry_path.relative_to(root_resolved).as_posix()
+                                    if entry_path.is_relative_to(root_resolved)
+                                    else entry_path.as_posix()
+                                )
+                                cur_files.append((name.lower(), display_path, st.st_size))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+
+            if cur_files:
+                cur_files.sort(key=lambda t: t[0])
+                for _, display_path, sz in cur_files:
+                    items.append({"path": display_path, "size": sz})
+                    if len(items) >= limit:
+                        return items
+            if sub_dirs:
+                sub_dirs.sort(key=lambda t: t[1].lower(), reverse=True)
+                stack.extend(sub_dirs)
+
         return items
 
     def exists(self, relative_path: str) -> bool:

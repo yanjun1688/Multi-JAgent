@@ -53,7 +53,7 @@
 6. **实时体验**：SSE 事件流 + 轮询兜底；仪表盘的阶段/工具/门禁状态在百毫秒级刷新。
 7. **可交付导出**：`multijagent export` 与 API 导出 zip（摘要 + 所有版本产物 + 工作区，自动排除敏感/本机运行时文件）。
 8. **访问保护与 HTTP 加固**：可选访问令牌、HttpOnly/SameSite Cookie 登录门、Bearer 支持、退出登录；`/api/ready`、`nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy`、API `no-store`。
-9. **领域通用化**：前端/后端/QA/DevOps 提示词不再硬编码 DeskFlow 的工单/SLA/DOM 标记，而是要求实现该次 `contracts.md` 的领域；只保留平台交付契约。演示夹具与离线示例不受影响。
+9. **领域通用化**：前端/后端/QA/DevOps 提示词不再硬编码历史示例场景的工单/SLA/DOM 标记，而是要求实现该次 `contracts.md` 的领域；只保留平台交付契约。演示夹具与离线示例不受影响。
 10. **体验补全**：控制台的取消/继续/导出按钮、取消状态、真实模型空白模板（OKR、客户拜访、活动报名）、系统页新预算与认证信息、访问令牌登录页与退出。
 11. **工程护栏**：v2 新测试覆盖导出、鉴权、SSE、取消、恢复归属、迁移、Token 预算、上下文压缩、网关协议；`scripts/browser_smoke.py` 提供可选的浏览器检查入口；版本号 2.0.0；CHANGELOG。
 

@@ -19,10 +19,12 @@ from fastapi import Response as FastAPIResponse
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import __version__
+from .. import __version__, tracing
 from ..config import Settings, load_settings
 from ..export import build_run_export
-from ..models import PermissionMode, TaskBrief
+from ..metrics import collect_prometheus
+from ..models import PaceMode, PermissionMode, TaskBrief
+from ..ratelimit import SlidingWindowLimiter
 from ..service import STARTER_GOALS, RunService, ServiceError
 from ..users import USER_PUBLIC_PATHS, UserService, build_user_router, resolve_credential
 
@@ -41,13 +43,29 @@ class CreateRunRequest(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     workspace_path: str | None = Field(default=None, max_length=1000)
     permission_mode: PermissionMode = "workspace_write"
+    pace_mode: PaceMode | None = None
+    plan_mode: bool = False
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
 class FollowUpRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     permission_mode: PermissionMode | None = None
+    pace_mode: PaceMode | None = None
+    plan_mode: bool | None = None
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
+
+
+class SteerRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+
+
+class PlanApproveRequest(BaseModel):
+    note: str = Field(default="", max_length=4000)
+
+
+class PlanReviseRequest(BaseModel):
+    feedback: str = Field(min_length=1, max_length=4000)
 
 
 class AttachmentUploadRequest(BaseModel):
@@ -105,6 +123,7 @@ class ResumeRequest(BaseModel):
 
 class ApprovalDecisionRequest(BaseModel):
     decision: Literal["allow_once", "allow_session", "deny"]
+    comment: str = Field(default="", max_length=500)
 
 
 class ProjectRulesSaveRequest(BaseModel):
@@ -176,7 +195,7 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
         # 等 FastAPI 自带端点维持既有行为，不额外拦截）。前端由独立工程承载。
         if (
             settings.access_token
-            and path.startswith("/api/")
+            and (path.startswith("/api/") or path == "/openapi.json")
             and path not in PUBLIC_API_PATHS
             and not path.startswith(SELF_GUARDED_API_PREFIXES)
         ):
@@ -193,17 +212,81 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         if path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
+            # 数据面（/api/*）禁止加载任何资源、禁止被嵌套；Swagger UI 挂在
+            # /api/docs，单独排除，避免把自带文档页一起锁死。
+            if not path.startswith("/api/docs"):
+                response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        return response
+
+    # 跨域默认完全不注册：只有显式配置 allowed_origins 才加 CORSMiddleware，
+    # 保证同源部署与既有响应头契约不变。
+    origins = list(getattr(settings, "allowed_origins", None) or [])
+    if origins:
+        from fastapi.middleware.cors import CORSMiddleware
+
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Authorization", "Content-Type"],
+            max_age=600,
+        )
+
+    @app.middleware("http")
+    async def trace_id_middleware(request: Request, call_next: Any) -> Response:
+        """OBS-04 全链路 trace（最外层中间件）：归一化请求头 → contextvar 绑定 → 响应头回传。
+
+        注册位置在 hardened_headers / CORS 之后：Starlette ``add_middleware`` 每次
+        ``insert(0, ...)``，而 build_middleware_stack 对 user_middleware 逆序包裹，
+        因此「最后注册」= 最外层。由此本中间件先于鉴权短路执行，401 / 404 / 500 与
+        SSE 流式响应都会带上 X-Trace-ID；``finally`` 保证异常路径也 reset，trace 不会
+        泄漏到下一个请求。
+        """
+        trace_id = tracing.normalize_trace_id(request.headers.get(tracing.TRACE_HEADER)) or tracing.new_trace_id()
+        # 交给最外层 ServerErrorMiddleware：那里 contextvar 已被 reset，只能从 scope 里的 state 取。
+        request.state.trace_id = trace_id
+        token = tracing.set_trace_id(trace_id)
+        try:
+            response: Response = await call_next(request)
+        finally:
+            tracing.reset_trace_id(token)
+        response.headers[tracing.TRACE_HEADER] = trace_id
         return response
 
     @app.exception_handler(ServiceError)
     async def service_error_handler(_request: Any, exc: ServiceError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
+    @app.exception_handler(Exception)
+    async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        """OBS-04：未捕获异常由 ServerErrorMiddleware 兜底（在本中间件之外），
+        此时 contextvar 已 reset，所以从 request.state 取 trace id 并回写响应头。"""
+        trace_id = tracing.normalize_trace_id(getattr(getattr(request, "state", None), "trace_id", None))
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"服务器内部错误：{type(exc).__name__}"},
+            headers={tracing.TRACE_HEADER: trace_id or tracing.new_trace_id()},
+        )
+
     @app.get("/api/health", tags=["system"])
     def health() -> dict[str, Any]:
         return {"status": "ok", "service": "multijagent", "version": __version__}
+
+    # 登录失败限流（内存滑窗）：只统计失败尝试，所以正常登录不会消耗配额；
+    # 超限返回 429 + Retry-After。阈值可用 MULTIJ_LOGIN_RATE_LIMIT 调（0 = 关闭）。
+    login_limiter = SlidingWindowLimiter(
+        int(getattr(settings, "login_rate_limit", 20) or 0),
+        float(getattr(settings, "login_rate_window_seconds", 60) or 60),
+    )
+
+    def _auth_client_key(request: Request) -> str:
+        host = getattr(getattr(request, "client", None), "host", "") or "unknown"
+        return f"shared-token:{host}"
 
     @app.get("/api/auth/status", tags=["auth"])
     def auth_status(request: Request) -> dict[str, Any]:
@@ -221,16 +304,27 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
         }
 
     @app.post("/api/auth/login", tags=["auth"])
-    def auth_login(payload: AuthRequest, response: FastAPIResponse) -> dict[str, Any]:
+    def auth_login(payload: AuthRequest, response: FastAPIResponse, request: Request) -> dict[str, Any]:
         if not settings.access_token:
             return {"ok": True, "required": False}
+        rate_key = _auth_client_key(request)
+        blocked, retry_after = login_limiter.blocked(rate_key)
+        if blocked:
+            raise HTTPException(
+                status_code=429,
+                detail="登录尝试过于频繁，请稍后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
         if not hmac.compare_digest(payload.token, settings.access_token):
+            login_limiter.record_failure(rate_key)
             raise HTTPException(status_code=401, detail="访问令牌不正确")
+        login_limiter.record_success(rate_key)
         response.set_cookie(
             AUTH_COOKIE,
             settings.access_token,
             httponly=True,
             samesite="strict",
+            secure=bool(getattr(settings, "cookie_secure", False)),
             max_age=7 * 24 * 3600,
             path="/",
         )
@@ -294,6 +388,8 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
                 brief,
                 workspace_path=request.workspace_path,
                 permission_mode=request.permission_mode,
+                pace_mode=request.pace_mode,
+                plan_mode=request.plan_mode,
                 background=True,
                 image_attachments=images,
             )
@@ -314,9 +410,23 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
             run_id,
             msg,
             permission_mode=request.permission_mode,
+            pace_mode=request.pace_mode,
+            plan_mode=request.plan_mode,
             background=True,
             image_attachments=images,
         )
+
+    @app.post("/api/runs/{run_id}/steer", tags=["runs"])
+    def steer_run(run_id: str, request: SteerRequest) -> dict[str, Any]:
+        return service.steer_run(run_id, request.message)
+
+    @app.post("/api/runs/{run_id}/plan/approve", tags=["runs"])
+    def approve_plan(run_id: str, request: PlanApproveRequest) -> dict[str, Any]:
+        return service.approve_plan(run_id, note=request.note, background=True)
+
+    @app.post("/api/runs/{run_id}/plan/revise", tags=["runs"])
+    def revise_plan(run_id: str, request: PlanReviseRequest) -> dict[str, Any]:
+        return service.revise_plan(run_id, feedback=request.feedback, background=True)
 
     @app.patch("/api/runs/{run_id}/permission", tags=["runs"])
     def update_run_permission(run_id: str, request: PermissionUpdateRequest) -> dict[str, Any]:
@@ -362,7 +472,7 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
 
     @app.post("/api/runs/{run_id}/approvals/{approval_id}", tags=["runs"])
     def resolve_approval(run_id: str, approval_id: str, request: ApprovalDecisionRequest) -> dict[str, Any]:
-        return service.resolve_approval(run_id, approval_id, request.decision)
+        return service.resolve_approval(run_id, approval_id, request.decision, comment=request.comment)
 
     @app.post("/api/attachments", status_code=201, tags=["files"])
     def upload_attachment(request: AttachmentUploadRequest) -> dict[str, Any]:
@@ -424,9 +534,22 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
     def get_run_rules(run_id: str) -> dict[str, Any]:
         return service.get_run_rules(run_id)
 
+    @app.get("/api/runs/{run_id}/tasks", tags=["files"])
+    def list_run_tasks(run_id: str) -> list[dict[str, Any]]:
+        """防虚报第一层：返回本 run 的结构化任务账本（run_tasks）。"""
+        return service.list_run_tasks(run_id)
+
     @app.get("/api/analytics/usage", tags=["analytics"])
     def get_usage_analytics() -> dict[str, Any]:
         return service.get_usage_analytics()
+
+    @app.get("/api/metrics", tags=["system"])
+    def metrics_endpoint() -> Response:
+        """Prometheus 文本抓取端点（走既有鉴权，不在 PUBLIC_API_PATHS 内）。"""
+        return Response(
+            collect_prometheus(service.db, service),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
 
     @app.get("/api/evals", tags=["evals"])
     def list_evals(limit: int = Query(default=20, ge=1, le=100)) -> list[dict[str, Any]]:
@@ -505,25 +628,45 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
         service.get_run(run_id)  # raises 404 before the stream starts
         terminal_statuses = {"completed", "failed", "interrupted", "cancelled"}
 
-        async def event_source() -> Any:
-            last_id = after
+        async def _event_stream() -> Any:
+            """Raw SSE generator (the outer event_source wrapper tracks the gauge)."""
+            last_event_id = request.headers.get("last-event-id", "").strip()
+            last_id = int(last_event_id) if (after == 0 and last_event_id.isdigit()) else after
             last_live_seq = 0
             last_keepalive = time.monotonic()
+            zombie_since: float | None = None
+            retry_ms = int(getattr(service.settings, "sse_retry_ms", 2000))
+            heartbeat_seconds = int(getattr(service.settings, "sse_heartbeat_seconds", 10))
+            poll_running = float(getattr(service.settings, "sse_poll_running_ms", 150)) / 1000.0
+            poll_idle = float(getattr(service.settings, "sse_poll_idle_ms", 450)) / 1000.0
+            snapshot_fn = getattr(service.db, "get_stream_snapshot", None)
+            yield f"retry: {retry_ms}\n\n"
             while True:
                 try:
-                    events = service.db.get_events_after(run_id, last_id, limit=500)
+                    if snapshot_fn is not None:
+                        # events + lifecycle 合并为一次连接查询，SSE 热路径每轮少开一个连接。
+                        snapshot = snapshot_fn(run_id, last_id, limit=500)
+                        events = list(snapshot.get("events") or [])
+                        lifecycle = snapshot.get("lifecycle")
+                    else:
+                        # 防御性回退：老 DB 实现没有 get_stream_snapshot 时走原路径。
+                        events = service.db.get_events_after(run_id, last_id, limit=500)
+                        lifecycle = service.db.get_run_lifecycle(run_id)
                     live_deltas = service.get_live_after(run_id, last_live_seq)
-                    lifecycle = service.db.get_run_lifecycle(run_id)
                 except Exception as exc:  # noqa: BLE001 - end stream with an error event
                     payload = json.dumps({"error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False)
                     yield f"event: stream_error\ndata: {payload}\n\n"
                     return
                 for delta in live_deltas:
                     last_live_seq = max(last_live_seq, int(delta.get("seq") or 0))
+                    # live_delta 不带 id: 字段，是为了与既有前端游标语义兼容：
+                    # Last-Event-ID 只由 DB 事件推进，内存增量不会把重连游标带跑偏。
                     yield f"event: live_delta\ndata: {json.dumps(delta, ensure_ascii=False)}\n\n"
                 for event in events:
                     last_id = max(last_id, int(event["id"]))
                     yield f"id: {last_id}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                if events or live_deltas:
+                    zombie_since = None
                 if lifecycle is None:
                     payload = json.dumps({"status": "missing"}, ensure_ascii=False)
                     yield f"event: stream_end\ndata: {payload}\n\n"
@@ -532,12 +675,33 @@ def create_app(settings: Settings | None = None, service: RunService | None = No
                     payload = json.dumps({"status": lifecycle["status"]}, ensure_ascii=False)
                     yield f"event: stream_end\ndata: {payload}\n\n"
                     return
+                if lifecycle["status"] in {"queued", "running"} and not events and not live_deltas:
+                    if not service.db.worker_alive(run_id):
+                        now_m = time.monotonic()
+                        if zombie_since is None:
+                            zombie_since = now_m
+                        elif now_m - zombie_since >= 15.0:
+                            payload = json.dumps({"status": "stalled", "reason": "worker_dead"}, ensure_ascii=False)
+                            yield f"event: stream_end\ndata: {payload}\n\n"
+                            return
+                    else:
+                        zombie_since = None
                 if await request.is_disconnected():
                     return
-                if time.monotonic() - last_keepalive > 10:
+                if time.monotonic() - last_keepalive > heartbeat_seconds:
                     yield ": keep-alive\n\n"
                     last_keepalive = time.monotonic()
-                await asyncio.sleep(0.15 if (live_deltas or (lifecycle and lifecycle["status"] == "running")) else 0.45)
+                is_running = bool(live_deltas) or (lifecycle is not None and lifecycle["status"] == "running")
+                await asyncio.sleep(poll_running if is_running else poll_idle)
+
+        async def event_source() -> Any:
+            """Count live SSE subscribers for /api/metrics; the gauge is always balanced."""
+            service.inc_sse_connections()
+            try:
+                async for chunk in _event_stream():
+                    yield chunk
+            finally:
+                service.dec_sse_connections()
 
         return StreamingResponse(
             event_source(),

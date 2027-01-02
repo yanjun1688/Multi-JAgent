@@ -7,7 +7,7 @@ root are used. Secrets never enter the database or the HTTP API.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -46,12 +46,20 @@ class Settings:
     access_token: str = ""
     max_subagent_depth: int = 1
     max_concurrent_subagents: int = 4
+    max_concurrent_runs: int = 4
+    run_queue_timeout_seconds: int = 30
     max_subagents_per_run: int = 20
     subagent_max_turns: int = 24
     main_agent_max_turns: int = 32
     allow_shell: bool = False
     planner_model: str = ""
     fast_model: str = ""
+    # ---- 多模型 Fallback 链（PERF-03）：主模型可恢复失败时切到备用模型。
+    # fallback_model 为空即关闭；fallback_base_url / fallback_api_key 为空时
+    # 由 provider 层回落主 base_url / api_key。API key 绝不进 public_dict()。
+    fallback_model: str = ""
+    fallback_base_url: str = ""
+    fallback_api_key: str = ""
     max_cost_usd: float = 0.0
     require_approval: bool = False
     sandbox_mode: str = "process"
@@ -63,6 +71,23 @@ class Settings:
     lockout_threshold: int = 5
     lockout_minutes: int = 10
     cookie_secure: bool = False
+    # ---- 自我迭代（可观测性 / SSE 可靠性）开关
+    # 是否把每次 LLM 调用的 usage 记账到 llm_calls 表。
+    record_usage: bool = True
+    # SSE 首帧 `retry:` 毫秒。dataclass 默认 2000 是为了保持既有首帧契约
+    # （tests/test_security_and_context_fixes.py 断言 `retry: 2000`）；
+    # 生产路径 load_settings() 的默认值由 MULTIJ_SSE_RETRY_MS 提供（3000）。
+    sse_retry_ms: int = 2000
+    sse_heartbeat_seconds: int = 10
+    sse_poll_running_ms: int = 150
+    sse_poll_idle_ms: int = 450
+    # 浏览器端跨域白名单（空 = 完全不注册 CORSMiddleware）。
+    allowed_origins: list[str] = field(default_factory=list)
+    # 登录失败限流（内存滑窗）：按失败次数计，<=0 表示关闭。
+    login_rate_limit: int = 20
+    login_rate_window_seconds: int = 60
+    # 防虚报：finish_task 的三道确定性完成门禁（load_settings 默认：非 demo provider 开启）。
+    completion_gates_enabled: bool = False
 
     @property
     def db_path(self) -> Path:
@@ -72,6 +97,11 @@ class Settings:
     def is_demo(self) -> bool:
         return self.provider == "demo"
 
+    @property
+    def fallback_enabled(self) -> bool:
+        """True when a fallback model is configured (empty string disables it)."""
+        return bool(self.fallback_model.strip())
+
     def public_dict(self) -> dict:
         """Safe-to-display configuration; never includes the API key."""
         return {
@@ -79,6 +109,11 @@ class Settings:
             "model": "scripted-subagent-v1" if self.is_demo else self.model,
             "base_url": None if self.is_demo else self.base_url,
             "api_key_configured": bool(self.api_key),
+            # 多模型 fallback：只暴露模型名与 base_url（可为空串），绝不输出 api_key。
+            "fallback_model": self.fallback_model,
+            "fallback_base_url": self.fallback_base_url,
+            "fallback_enabled": self.fallback_enabled,
+            "fallback_api_key_configured": bool(self.fallback_api_key),
             "temperature": self.temperature,
             "max_output_tokens": self.max_output_tokens,
             "history_char_budget": self.history_char_budget,
@@ -99,6 +134,17 @@ class Settings:
             "auth_required": bool(self.access_token),
             "max_subagent_depth": self.max_subagent_depth,
             "max_concurrent_subagents": self.max_concurrent_subagents,
+            "max_concurrent_runs": self.max_concurrent_runs,
+            "run_queue_timeout_seconds": self.run_queue_timeout_seconds,
+            "record_usage": self.record_usage,
+            "sse_retry_ms": self.sse_retry_ms,
+            "sse_heartbeat_seconds": self.sse_heartbeat_seconds,
+            "sse_poll_running_ms": self.sse_poll_running_ms,
+            "sse_poll_idle_ms": self.sse_poll_idle_ms,
+            "allowed_origins": list(self.allowed_origins),
+            "login_rate_limit": self.login_rate_limit,
+            "login_rate_window_seconds": self.login_rate_window_seconds,
+            "completion_gates_enabled": self.completion_gates_enabled,
             "max_subagents_per_run": self.max_subagents_per_run,
             "subagent_max_turns": self.subagent_max_turns,
             "main_agent_max_turns": self.main_agent_max_turns,
@@ -235,16 +281,32 @@ def load_settings(root: str | Path | None = None) -> Settings:
         access_token=os.getenv("MULTIJ_ACCESS_TOKEN", "").strip(),
         max_subagent_depth=max(1, _read_int("MULTIJ_MAX_SUBAGENT_DEPTH", 1)),
         max_concurrent_subagents=max(1, _read_int("MULTIJ_MAX_CONCURRENT_SUBAGENTS", 4)),
+        max_concurrent_runs=max(1, _read_int("MULTIJ_MAX_CONCURRENT_RUNS", 4)),
+        run_queue_timeout_seconds=max(1, _read_int("MULTIJ_RUN_QUEUE_TIMEOUT_SECONDS", 30)),
         max_subagents_per_run=max(1, _read_int("MULTIJ_MAX_SUBAGENTS_PER_RUN", 20)),
-        subagent_max_turns=max(4, _read_int("MULTIJ_SUBAGENT_MAX_TURNS", 16)),
-        main_agent_max_turns=max(4, _read_int("MULTIJ_MAIN_AGENT_MAX_TURNS", 24)),
+        subagent_max_turns=max(4, _read_int("MULTIJ_SUBAGENT_MAX_TURNS", 24)),
+        main_agent_max_turns=max(4, _read_int("MULTIJ_MAIN_AGENT_MAX_TURNS", 32)),
         allow_shell=_read_bool("MULTIJ_ALLOW_SHELL", False),
         planner_model=(os.getenv("LLM_PLANNER_MODEL", "").strip() or os.getenv("MULTIJ_PLANNER_MODEL", "").strip()),
         fast_model=(os.getenv("LLM_FAST_MODEL", "").strip() or os.getenv("MULTIJ_FAST_MODEL", "").strip()),
+        # 多模型 Fallback 链（optional）：MULTIJ_FALLBACK_* 优先，回退 LLM_FALLBACK_*。
+        fallback_model=(
+            os.getenv("MULTIJ_FALLBACK_MODEL", "").strip()
+            or os.getenv("LLM_FALLBACK_MODEL", "").strip()
+        ),
+        fallback_base_url=(
+            os.getenv("MULTIJ_FALLBACK_BASE_URL", "").strip()
+            or os.getenv("LLM_FALLBACK_BASE_URL", "").strip()
+        ).rstrip("/"),
+        fallback_api_key=(
+            os.getenv("MULTIJ_FALLBACK_API_KEY", "").strip()
+            or os.getenv("LLM_FALLBACK_API_KEY", "").strip()
+        ),
         max_cost_usd=max(0.0, _read_float("LLM_MAX_COST_USD", _read_float("MULTIJ_MAX_COST_USD", 0.0))),
+        # 除离线 DemoProvider 外默认开启审批（Demo 必须保持关闭，否则离线测试会卡在审批等待）。
         require_approval=_read_bool(
             "MULTIJ_REQUIRE_APPROVAL",
-            provider == "openai" and not _read_bool("MULTIJ_AUTO_APPROVE", False),
+            (provider != "demo") and not _read_bool("MULTIJ_AUTO_APPROVE", False),
         ),
         sandbox_mode=(os.getenv("MULTIJ_SANDBOX_MODE", "process").strip().lower() or "process"),
         docker_image=(os.getenv("MULTIJ_DOCKER_IMAGE", "python:3.11-slim").strip() or "python:3.11-slim"),
@@ -258,6 +320,22 @@ def load_settings(root: str | Path | None = None) -> Settings:
         lockout_threshold=max(2, _read_int("MULTIJ_LOCKOUT_THRESHOLD", 5)),
         lockout_minutes=max(1, _read_int("MULTIJ_LOCKOUT_MINUTES", 10)),
         cookie_secure=_read_bool("MULTIJ_COOKIE_SECURE", False),
+        record_usage=_read_bool("MULTIJ_RECORD_USAGE", True),
+        sse_retry_ms=max(0, _read_int("MULTIJ_SSE_RETRY_MS", 3000)),
+        sse_heartbeat_seconds=max(1, _read_int("MULTIJ_SSE_HEARTBEAT_SECONDS", 10)),
+        sse_poll_running_ms=max(10, _read_int("MULTIJ_SSE_POLL_RUNNING_MS", 150)),
+        sse_poll_idle_ms=max(10, _read_int("MULTIJ_SSE_POLL_IDLE_MS", 450)),
+        # 浏览器跨域白名单：逗号分隔，去空去空格；绝不接受通配 `*`。
+        allowed_origins=[
+            origin
+            for origin in (
+                item.strip() for item in os.getenv("MULTIJ_ALLOWED_ORIGINS", "").split(",")
+            )
+            if origin and origin != "*"
+        ],
+        login_rate_limit=max(0, _read_int("MULTIJ_LOGIN_RATE_LIMIT", 20)),
+        login_rate_window_seconds=max(1, _read_int("MULTIJ_LOGIN_RATE_WINDOW_SECONDS", 60)),
+        completion_gates_enabled=_read_bool("MULTIJ_COMPLETION_GATES", provider != "demo"),
     )
     if settings.provider == "openai" and not settings.base_url.startswith(("http://", "https://")):
         raise ValueError("MULTIJ_BASE_URL 必须以 http:// 或 https:// 开头")

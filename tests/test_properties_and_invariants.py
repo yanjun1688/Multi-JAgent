@@ -361,6 +361,8 @@ def test_p8_stream_cancellation_property() -> None:
 
     from multijagent.providers.base import StreamCancelled
 
+    provider = OpenAICompatibleProvider(base_url="https://example.com/v1", api_key="k", model="m")
+
     def _check_case(n_chunks: int, cancel_at: int) -> None:
         lines = [f'data: {{"choices":[{{"delta":{{"content":"c{i} "}}}}]}}' for i in range(n_chunks)]
         lines.append("data: [DONE]")
@@ -382,7 +384,6 @@ def test_p8_stream_cancellation_property() -> None:
             def stream(self, *args, **kwargs):
                 return _FakeResp()
 
-        provider = OpenAICompatibleProvider(base_url="https://example.com/v1", api_key="k", model="m")
         provider._client = _FakeClient()  # type: ignore[assignment]
         emitted: list[str] = []
         checks = 0

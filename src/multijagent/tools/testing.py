@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -12,7 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from ..db import utc_now
+from ..sandbox import build_sanitized_env
 from ..storage import ArtifactStore
+from .exec_core import run_process
 
 MAX_CAPTURE_CHARS = 120_000
 MAX_CASE_MESSAGE = 900
@@ -68,7 +69,7 @@ class TestRunner:
             "--junitxml",
             str(junit_path),
         ]
-        env = os.environ.copy()
+        env = build_sanitized_env()
         py_paths = [str(ws)]
         src_dir = ws / "src"
         if src_dir.is_dir():
@@ -80,7 +81,7 @@ class TestRunner:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         # Importing app.main creates the module-level app; point it at an isolated DB.
-        env["DESKFLOW_DB"] = str(runtime_dir / f"qa-import-v{version}.db")
+        env["MULTIJ_APP_DB"] = str(runtime_dir / f"qa-import-v{version}.db")
 
         exit_code: int | None = None
         timed_out = False
@@ -90,28 +91,27 @@ class TestRunner:
             raw_output = f"未找到测试目录: {tests_dir}\n请 QA 先写入 tests/ 下的测试文件。"
             exit_code = 4
         else:
+            raw_output = ""
             try:
-                completed = subprocess.run(
+                # 统一走 exec_core：流式输出上限 + 进程树强杀（Windows 用 taskkill /T）。
+                result = run_process(
                     command,
-                    cwd=str(ws),
+                    cwd=ws,
                     env=env,
-                    capture_output=True,
                     timeout=self.timeout,
-                    check=False,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    max_output_bytes=400_000,
                 )
-                stdout, stderr = completed.stdout, completed.stderr
-                exit_code = completed.returncode
-            except subprocess.TimeoutExpired as exc:
-                timed_out = True
-                stdout = exc.stdout or b""
-                stderr = exc.stderr or b""
-                exit_code = 124
+                stdout = str(result.get("stdout") or "").encode("utf-8", errors="replace")
+                stderr = str(result.get("stderr") or "").encode("utf-8", errors="replace")
+                exit_code = int(result.get("exit_code") or 0)
+                if result.get("timed_out"):
+                    timed_out = True
+                    exit_code = 124
+                elif exit_code == 127 and result.get("error"):
+                    raw_output = f"无法启动 pytest: {result['error']}"
             except OSError as exc:
                 raw_output = f"无法启动 pytest: {type(exc).__name__}: {exc}"
                 exit_code = 127
-            else:
-                raw_output = ""
             if not raw_output:
                 raw_output = (stdout + b"\n" + stderr).decode("utf-8", errors="replace").strip()
                 if timed_out:
@@ -244,7 +244,7 @@ class TestRunner:
     def _markdown(report: dict[str, Any], raw_output: str) -> str:
         outcome = "通过" if report["ok"] else "未通过"
         lines = [
-            "# DeskFlow 自动化测试报告",
+            "# 自动化测试报告",
             "",
             f"- **结论**：{outcome}",
             f"- **执行时间**：{report['started_at']}（UTC）",

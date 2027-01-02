@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from multijagent.checkpoints import ApprovalManager, CheckpointManager
+from multijagent.checkpoints import ApprovalManager, CheckpointManager, detect_high_risk
 from multijagent.config import Settings
 from multijagent.skills import (
     SkillEntry,
@@ -14,6 +14,7 @@ from multijagent.skills import (
     load_skill_content,
 )
 from multijagent.storage import Workspace
+from multijagent.subagents.compaction import IMAGE_EQUIVALENT_CHARS, compact_history, history_size
 from multijagent.subagents.profiles import SubAgentRegistry, build_main_agent_system_prompt
 from multijagent.subagents.tools import AgentToolExecutor
 
@@ -35,6 +36,8 @@ def test_list_entries_is_strictly_depth_one_dirs_first(tmp_path: Path) -> None:
 
 
 def test_list_files_respects_max_depth_and_survives_broken_symlink(tmp_path: Path, monkeypatch) -> None:
+    import os as _os
+
     (tmp_path / "top.txt").write_text("1", encoding="utf-8")
     (tmp_path / "a" / "b" / "c").mkdir(parents=True)
     (tmp_path / "a" / "l2.txt").write_text("2", encoding="utf-8")
@@ -46,14 +49,37 @@ def test_list_files_respects_max_depth_and_survives_broken_symlink(tmp_path: Pat
     assert sorted(i["path"] for i in ws.list_files(max_depth=2)) == ["a/l2.txt", "top.txt"]
 
     (tmp_path / "broken_link").write_text("temp", encoding="utf-8")
-    orig_stat = Path.stat
+    orig_scandir = _os.scandir
 
-    def flaky_stat(self: Path, *args, **kwargs):
-        if self.name == "broken_link":
-            raise FileNotFoundError(2, "No such file or directory", str(self))
-        return orig_stat(self, *args, **kwargs)
+    class _BrokenEntry:
+        def __init__(self, inner):
+            self._inner = inner
+            self.name = inner.name
+            self.path = inner.path
 
-    monkeypatch.setattr(Path, "stat", flaky_stat)
+        def is_dir(self, follow_symlinks: bool = False) -> bool:
+            return self._inner.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, follow_symlinks: bool = False) -> bool:
+            return self._inner.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, follow_symlinks: bool = False):
+            if self.name == "broken_link":
+                raise FileNotFoundError(2, "No such file or directory", self.path)
+            return self._inner.stat(follow_symlinks=follow_symlinks)
+
+    class _ScandirCtx:
+        def __init__(self, ctx):
+            self._ctx = ctx
+
+        def __enter__(self):
+            entries = self._ctx.__enter__()
+            return [_BrokenEntry(e) for e in entries]
+
+        def __exit__(self, *args):
+            return self._ctx.__exit__(*args)
+
+    monkeypatch.setattr(_os, "scandir", lambda p: _ScandirCtx(orig_scandir(p)))
     assert [i["path"] for i in ws.list_files(max_depth=1)] == ["top.txt"]
 
 
@@ -206,3 +232,38 @@ def test_tool_executor_list_and_load_skill_and_prompt_injection(tmp_path: Path) 
     assert term2 is None
     assert loaded["ok"] is True
     assert "FULL_STEP_BY_STEP_GUIDE" in loaded["content"]
+
+
+def test_history_size_does_not_count_image_base64_and_avoids_amnesia_compaction() -> None:
+    huge_b64 = "data:image/png;base64," + ("A" * 400_000)
+    messages = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "create repo"},
+        {"role": "assistant", "content": "repo created at https://github.com/u/r"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "check CI screenshot"},
+                {"type": "image_url", "image_url": {"url": huge_b64}},
+            ],
+        },
+    ]
+    sz = history_size(messages)
+    assert sz < IMAGE_EQUIVALENT_CHARS + 500
+
+    did_compact, before_c, after_c = compact_history(messages, 120_000)
+    assert did_compact is False
+    assert before_c == after_c
+    assert len(messages) == 4
+
+
+def test_detect_high_risk_allows_code_formatters_and_blocks_disk_format(tmp_path: Path) -> None:
+    assert detect_high_risk("run_command", {"command": "uv run ruff format --check src tests"}, tmp_path) is None
+    assert detect_high_risk("run_command", {"command": "git format-patch -1 HEAD"}, tmp_path) is None
+    assert detect_high_risk("run_command", {"command": "clang-format -i main.cpp"}, tmp_path) is None
+
+    risk_disk = detect_high_risk("run_command", {"command": "format C: /FS:NTFS"}, tmp_path)
+    assert risk_disk is not None and risk_disk[0] == "destructive_command"
+
+    risk_shut = detect_high_risk("run_command", {"command": "shutdown /s /t 0"}, tmp_path)
+    assert risk_shut is not None and risk_shut[0] == "destructive_command"

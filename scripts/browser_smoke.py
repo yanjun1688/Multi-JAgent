@@ -12,8 +12,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Real-browser smoke test for Multi-JAgent")
     parser.add_argument(
         "--dashboard-url",
-        default=os.getenv("MULTIJ_FRONTEND_URL", "http://127.0.0.1:4173"),
-        help="前端控制台地址（默认 MULTIJ_FRONTEND_URL 或 http://127.0.0.1:4173；8787 只提供 API）",
+        default=os.environ.get("MULTIJ_FRONTEND_URL", "http://127.0.0.1:4173"),
+        help=(
+            "前端控制台地址（MULTIJ_FRONTEND_URL，默认 http://127.0.0.1:4173；"
+            "Vite preview 4173 / dev 5173 / 容器 8080）。"
+            "注意不是只提供 API 的后端 8787（其 GET / 返回 404）"
+        ),
     )
     parser.add_argument("--channel", default="chrome")
     parser.add_argument("--shots-dir", default="")
@@ -73,7 +77,7 @@ def main() -> int:
             page.locator("[data-action='toggle-inspector']").click()
         page.wait_for_selector(".tix-inspector")
         check(page.locator(".tix-inspector").count() == 1, "right inspector opens on toggle")
-        check(page.locator(".inspector-tab").count() == 4, "inspector has 4 segmented tabs")
+        check(page.locator(".inspector-tab").count() == 5, "inspector has 5 segmented tabs")
         check(page.locator(".traj-summary").count() == 1, "trajectory summary strip renders")
         # Role-template page states the template/instance distinction and its shortcut
         # must switch back to chat before opening the members tab (inspector only renders there).

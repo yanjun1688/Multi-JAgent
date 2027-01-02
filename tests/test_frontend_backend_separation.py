@@ -29,7 +29,8 @@ BACKEND_WEB_APP = ROOT / "src" / "multijagent" / "web" / "app.py"
 
 # 原静态断言中要求存在的安全 / 可访问性 / 契约片段（不得删减）。
 APP_JS_REQUIRED = (
-    "function escapeHtml",
+    # XSS 转义函数去重后改为引用 constants.js 的同名实现（不再本地重定义）。
+    "const escapeHtml = window.MJ.constants.escapeHtml",
     "escapeHtml(run.title)",
     'sandbox=""',
     "renderMarkdown",

@@ -8,7 +8,10 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "check": "node scripts/check-syntax.mjs"
+    "check": "node scripts/check-syntax.mjs",
+    "budget": "node scripts/check-bundle-budget.mjs",
+    "test:chart": "node scripts/check-chart-metrics.mjs",
+    "test:sync": "node scripts/check-ui-sync.mjs"
   },
   "devDependencies": {
     "vite": "^7.0.0"

@@ -93,6 +93,9 @@ class ContextPolicy:
         if not self.enabled:
             return 0
         window_cap = self.context_window - self.output_reserve - self.headroom_tokens
+        min_healthy_cap = math.floor(self.context_window * 0.6)
+        if window_cap < math.floor(self.context_window * 0.5):
+            window_cap = min_healthy_cap
         return max(1, min(math.floor(self.context_window * self.threshold_ratio), window_cap))
 
     @property
@@ -203,6 +206,10 @@ class ContextMeter:
             threshold_tokens=self.policy.threshold_tokens,
             retain_tokens=self.policy.retain_tokens,
         )
+
+    def invalidate(self, agent_id: str) -> None:
+        with self._lock:
+            self._anchors.pop(agent_id, None)
 
     def record_usage(self, agent_id: str, prompt_tokens: int, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> None:
         if prompt_tokens <= 0:

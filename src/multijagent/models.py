@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-RunStatus = Literal["queued", "running", "completed", "failed", "interrupted", "cancelled"]
+RunStatus = Literal["queued", "running", "awaiting_plan", "completed", "failed", "interrupted", "cancelled"]
 SubAgentStatus = Literal["queued", "running", "waiting", "completed", "failed", "cancelled", "interrupted"]
 PermissionMode = Literal["read_only", "workspace_write", "full_access"]
+PaceMode = Literal["fast", "standard", "deep"]
+
+PACE_PRESETS: dict[str, dict[str, Any]] = {
+    "fast": {"label": "极速", "main_agent_max_turns": 16, "max_subagents_per_run": 0, "subagent_max_turns": 12},
+    "standard": {"label": "标准", "main_agent_max_turns": 32, "max_subagents_per_run": 6, "subagent_max_turns": 24},
+    "deep": {"label": "深度", "main_agent_max_turns": 50, "max_subagents_per_run": 12, "subagent_max_turns": 36},
+}
 
 
 class TaskBrief(BaseModel):
@@ -103,3 +110,13 @@ class ReplyToParentArgs(BaseModel):
     reply: str = Field(default="", max_length=20000)
     files_changed: list[str] = Field(default_factory=list)
     artifacts: list[str] = Field(default_factory=list)
+
+
+class SubmitPlanArgs(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    title: str = Field(min_length=2, max_length=160)
+    summary: str = Field(min_length=5, max_length=4000)
+    steps: list[str] = Field(min_length=1, max_length=15)
+    files_to_touch: list[str] = Field(default_factory=list, max_length=30)
+    risks: list[str] = Field(default_factory=list, max_length=12)

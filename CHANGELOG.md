@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — DeskFlow naming cleanup
+
+- Removed the legacy DeskFlow proper noun and the `DESKFLOW_DB` environment variable from the platform code, tests and docs. The database override env var injected by the platform is now the neutral `MULTIJ_APP_DB`, and `deployment.py` writes its runtime database to `app.db` (was `deskflow.db`); `testing.py` keeps the `qa-import-v<n>.db` filename and only renames the env var.
+- The QA report title is now the neutral `# 自动化测试报告`, and the `tickets_api` / `stats_api` smoke-probe comment in `DeploymentManager._run_smoke_checks` is reworded neutrally (they stay `optional=True`; no control-flow change).
+- Test fixtures now use the model label `scripted-demo-v1` (was `scripted-deskflow-v1`); `docs/`, `scripts/demo.sh` and `.env.example` are DeskFlow-free, and the backlog cleanup item is marked done.
+- Exception, on purpose: the historical run evidence under `examples/` (`run-summary.json`, `workspace/`, `artifacts/`, …) and the older release entries below are preserved verbatim as immutable records.
+- Also fixed the context-pressure × cache-hit chart (BUG-CHART-01) shown in the console inspector.
+
 ## Unreleased — default to a two-level team
 
 - Changed the default `max_subagent_depth` from `2` to `1` (both the `Settings` dataclass and `load_settings()` env fallback): the default team is now Main Agent → direct SubAgent(s). A SubAgent cannot spawn a grandchild unless the operator explicitly sets `MULTIJ_MAX_SUBAGENT_DEPTH=2` and the parent role allows nesting.

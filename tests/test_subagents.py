@@ -514,6 +514,8 @@ class _LoopAndNudgeProvider(LLMProvider):
                     )
                 ]
             )
+        if any("连续 3 次" in str(m.get("content")) for m in messages if m.get("role") == "system"):
+            return LLMResponse(tool_calls=[ToolCall(id="switch", name="glob_files", arguments={"pattern": "*.py"})])
         return LLMResponse(tool_calls=[ToolCall(id="loop", name="list_files", arguments={})])
 
 

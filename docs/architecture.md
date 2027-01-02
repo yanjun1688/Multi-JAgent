@@ -1,6 +1,6 @@
 # Multi-JAgent 架构与工程说明
 
-> 版本 1.0 · 适用于 `src/multijagent`、内置 DeskFlow 场景与 Web 控制台
+> 版本 1.0 · 适用于 `src/multijagent`、内置演示场景与 Web 控制台
 
 ## 1. 目标与设计原则
 
@@ -75,13 +75,13 @@ runs/<run_id>/
 真实 LLM 需要产出可被 QA 与运维验证的工程，因此提示词中固化了“交付平台契约”：
 
 - 后端入口：`app/main.py` 暴露 `create_app(db_path=None, *, seed=True) -> FastAPI` 与模块级 `app = create_app()`；可用 `python -m uvicorn app.main:app` 启动。
-- 数据位置：`DESKFLOW_DB` 环境变量（未设置时 `<workspace>/data/deskflow.db`）；`create_app(db_path=...)` 可覆盖以便测试隔离。
+- 数据位置：`MULTIJ_APP_DB` 环境变量（未设置时 `<workspace>/data/app.db`）；`create_app(db_path=...)` 可覆盖以便测试隔离。
 - 健康检查：`GET /api/health` → 200，JSON 含 `status:"ok"`；`/` 返回 HTML；`/openapi.json` 可用并含 `/api/health`。
 - 前端：`app/static/{index.html,styles.css,app.js}` 原生实现，同源托管，无外链/CDN，用户文本转义。
 - 测试：`tests/` 下 pytest，根目录 `python -m pytest tests -q` 可运行，使用临时 SQLite 隔离。
 - 部署：只能调用 `deploy_local`，由平台启动 uvicorn 并验证。
 
-这个契约让不同模型生成的领域应用都能被同一套 QA/Ops 工具链验收。DeskFlow 是该契约下的参考实现。
+这个契约让不同模型生成的领域应用都能被同一套 QA/Ops 工具链验收。内置演示场景是该契约下的示例交付。
 
 ## 4. Agent 工具调用循环
 
@@ -124,7 +124,7 @@ provider.chat(messages, tools) ──▶ assistant(tool_calls)
   - qa：写计划与三个测试文件 → `run_tests` → finish；
   - devops：写 7 个交付文件 → `deploy_local` → finish。
   - 它**不绕过**任何组件：仍然经过 Agent 循环、ToolBox 权限、SQLite、真实 pytest 与真实 uvicorn 部署。它只是固定了“模型决定”。
-  - Demo Provider 只接受内置 brief（`preset=deskflow` + 精确字段匹配），其他输入由 RunService 返回明确的 400，避免把 DeskFlow 输出伪装成任意需求的结果。
+  - Demo Provider 只接受内置演示 brief（精确字段匹配），其他输入由 RunService 返回明确的 400，避免把内置演示输出伪装成任意需求的结果。
 - **OpenAICompatibleProvider**：`providers/openai_compat.py`，向 `<base_url>/chat/completions` POST，携带 `model/messages/tools/tool_choice=auto/temperature/stream=false`；可选 `Authorization: Bearer`。支持 DeepSeek、OpenAI、OpenRouter、Ollama、vLLM 等。对 408/409/429/5xx 和网络错误最多重试 2 次（指数 1s/2s）；401/404 等给出中文排查提示。工具参数不是合法 JSON 对象时，构造带 `parse_error` 的 ToolCall，由 Agent 以工具错误反馈给模型。
 
 ### 4.2 沙箱与写入策略
@@ -180,7 +180,7 @@ run(run_id, resume=False)
 | product | 三产物存在、产品方案与契约有实质内容（契约出现 `/api/`）、backlog JSON 合法、≥3 个结构完整故事（估计正整数、引用合法）、全部需求覆盖、所有 P0 需求被 P0 故事承载 |
 | ui_design | 三产物存在、设计令牌 JSON 合法、10 个色彩键齐全、≥2 个界面/浮层定义且有可访问性规范、UI 规范 ≥800 字符、线框图是自包含 HTML |
 | frontend | 三个静态文件存在且有实质内容（js ≥1500 字符且含 fetch、css ≥800 字符且含 `@media` 与 `:focus-visible`）、`index.html` 含 `id="app"` 并引用本地 CSS/JS |
-| backend | 三文件存在；`app/main.py` 与 `app/__init__.py` 可 `ast.parse`；包含 `create_app`、`FastAPI`、`/api/health` 与环境变量 `DESKFLOW_DB`；requirements 含 fastapi、uvicorn |
+| backend | 三文件存在；`app/main.py` 与 `app/__init__.py` 可 `ast.parse`；包含 `create_app`、`FastAPI`、`/api/health` 与环境变量 `MULTIJ_APP_DB`；requirements 含 fastapi、uvicorn |
 | qa | 测试计划、`tests/test_api.py`、`tests/test_ui.py` 存在；`test-results.json` 合法；`ok` 为真、总数 > 0、通过数 > 0、失败 0、错误 0、通过+跳过=总数 |
 | devops | 五个必交文件存在（Dockerfile 可构建要素、Compose 有服务/卷/DB 环境变量、CI 含 pytest 与 docker build、runbook 与 .dockerignore 有内容）；deployment.json 合法、status=healthy、URL 非空、≥2 项检查全部通过 |
 
@@ -223,7 +223,7 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 ### 7.1 TestRunner（tools/testing.py）
 
 - 命令：`[sys.executable, "-m", "pytest", <workspace>/tests, "-q", "--color=no", "-p", "no:cacheprovider", "--junitxml", <runtime>/junit-qa-v<n>.xml]`，cwd=workspace，超时 240s，`CREATE_NO_WINDOW`（Windows）。
-- 环境：`PYTHONPATH` 前置 workspace、`PYTHONUTF8=1`、`PYTHONDONTWRITEBYTECODE=1`、`DESKFLOW_DB=<runtime>/qa-import-v<n>.db`，避免导入时的模块级 app 污染实际数据库。
+- 环境：`PYTHONPATH` 前置 workspace、`PYTHONUTF8=1`、`PYTHONDONTWRITEBYTECODE=1`、`MULTIJ_APP_DB=<runtime>/qa-import-v<n>.db`，避免导入时的模块级 app 污染实际数据库。
 - 解析 JUnit XML 得到每个用例名/状态/耗时/失败消息；`exit_code != 0` 但没有任何失败用例（或超时/收集失败）时补一条合成 error，避免“退出非 0 却统计为全过”。`ok = exit_code==0 and total>0 and failed==0 and errors==0`。
 - 无论成败都会写入并登记 `test-output.txt`、`test-results.json`、`test-report.md`；Markdown 摘要与用例表由工具生成，而非 QA 模型手写。报告包含 version、generated_at、命令、退出码、timed_out、duration、计数、cases、failures。
 - 门禁随后独立读取 `test-results.json` 复核；UI 展示的所有用例名/耗时/统计均来自该文件。
@@ -231,9 +231,9 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 ### 7.2 DeploymentManager（tools/deployment.py）
 
 - 输入：run_id、workspace、stage、version、可选首选端口（默认 settings.deploy_port=8765；被占用时在后续 30 个端口寻找，仍不可用则由内核分配空闲端口；settings.deploy_port=0 表示自动）。
-- 清理该 run 旧实例 → 选择端口 → 启动 `[sys.executable, "-m", "uvicorn", "app.main:app", "--host", host, "--port", port]`，cwd=workspace，环境 `DESKFLOW_DB=<run>/runtime/deskflow.db`、UTF-8；stdout/stderr 追加到 `runtime/server.log`。
+- 清理该 run 旧实例 → 选择端口 → 启动 `[sys.executable, "-m", "uvicorn", "app.main:app", "--host", host, "--port", port]`，cwd=workspace，环境 `MULTIJ_APP_DB=<run>/runtime/app.db`、UTF-8；stdout/stderr 追加到 `runtime/server.log`。
 - POSIX 使用 `start_new_session=True`；Windows 使用 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` 使实例脱离 CLI/控制台进程组的生命周期，因此在 `run` 命令结束后仍可访问，直到 `multijagent stop <run_id>` 或机器重启。
-- 轮询 `/api/health` 最长 30 秒（要求 HTTP 200 且 JSON status=ok）；成功后执行只读冒烟：主页（HTML 含 `id="app"` 等）、`/openapi.json` 包含 `/api/health`，若 OpenAPI 中存在 `GET /api/tickets` 与 `GET /api/stats`（DeskFlow 平台契约的可选 API），再验证它们分别返回数组与含 total 的对象。所有 HTTP 使用 `trust_env=False`，避免系统代理拦截 localhost。
+- 轮询 `/api/health` 最长 30 秒（要求 HTTP 200 且 JSON status=ok）；成功后执行只读冒烟：主页（HTML 含 `id="app"` 等）、`/openapi.json` 包含 `/api/health`，若 OpenAPI 中存在 `GET /api/tickets` 与 `GET /api/stats`（历史业务形状的可选 API），再验证它们分别返回数组与含 total 的对象；这两项只作为可选证据，对需要鉴权或响应形状不同的应用不可作为必需健康项。所有 HTTP 使用 `trust_env=False`，避免系统代理拦截 localhost。
 - 写入 `runtime/deployment.json` 与版本化 artifact `deployment.json`（status、url、host、port、pid、started_at、checked_at、app_module、command、checks 含 latency、error、log_tail）。失败时终止进程且不伪造 healthy；门禁仍会检查该记录而失败。
 - `stop(run_id)` 终止进程（先 `terminate`，等待，再 `kill`；跨进程时按记录 pid 用 `taskkill /T /F` 或 SIGTERM/SIGKILL），更新 runtime 与最新 artifact 为 stopped。`stop` 对已停止实例是幂等的（返回 stopped）。
 
@@ -296,7 +296,7 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 
 - 根项目测试（`tests/`）：核心单元（pipeline/config/DB/artifact 版本/工作区权限/Provider 协议/Demo 剧本/CLI 解析）、门禁缺省失败与边界、控制台资产静态安全、以及带真实 pytest + 真实 uvicorn 的 API/返工集成测试。`python -m pytest -q` 全量运行。
 - 示例工程由 QA 阶段生成 46 个 pytest 用例（30 API 契约 + 8 UI 静态契约 + 8 验收场景），实际运行结果见 `examples/sample-run/artifacts/qa/v1/test-report.md` 与 `test-results.json`。
-- 实机浏览器验证（非 CI 依赖）：Playwright + 本机 Chrome 对控制台（总览、运行列表、运行详情、角色矩阵、系统、新建弹窗、产物抽屉）与已部署的 DeskFlow（总览、列表、新建、流转、评论、搜索、我的请求、375px 移动端）进行点击、截图、控制台错误和横向溢出检查；截图收录在 `docs/screenshots/`。
+- 实机浏览器验证（非 CI 依赖）：Playwright + 本机 Chrome 对控制台（总览、运行列表、运行详情、角色矩阵、系统、新建弹窗、产物抽屉）与已部署的演示应用（总览、列表、新建、流转、评论、搜索、我的请求、375px 移动端）进行点击、截图、控制台错误和横向溢出检查；截图收录在 `docs/screenshots/`。
 - 当前环境 Docker daemon 未运行，因此容器镜像未在本机构建；Dockerfile/Compose 经语法配置检查与实际 Docker 构建由 CI workflow 覆盖。本地 Python 部署路径已实际验证。README 如实标注这一环境差异。
 
 ---
@@ -379,11 +379,11 @@ SQLite 位于 `settings.db_path`（默认 `data/multijagent.db`），WAL 模式 
 
 ### 13.8 领域通用化与提示词
 
-- 平台契约固定：FastAPI app/main.py（create_app + 模块级 app + DESKFLOW_DB + /api/health）、纯原生静态三件套、pytest/`run_tests`、`deploy_local`。业务由该次 `requirements.json` / `backlog.json` / `contracts.md` 决定。
-- frontend/backend/qa/devops 提示词移除了 DeskFlow 特定端点/实体/DOM 标记硬编码：前端按 contracts 实现并保留平台可测试标记（`#app`、`#main-content`、`#toast-region`、`[data-nav]` 等，contracts 更具体时以 contracts 为准）；后端实现契约中的实体与 API；QA 测试按该项目的 AC/端点编写（16–30 个高价值用例、三文件结构仍为平台 QA 契约）；DevOps smoke 只固定 health/首页/OpenAPI，业务只读 GET 按该项目 OpenAPI 选 1–2 个。
+- 平台契约固定：FastAPI app/main.py（create_app + 模块级 app + MULTIJ_APP_DB + /api/health）、纯原生静态三件套、pytest/`run_tests`、`deploy_local`。业务由该次 `requirements.json` / `backlog.json` / `contracts.md` 决定。
+- frontend/backend/qa/devops 提示词移除了特定业务端点/实体/DOM 标记硬编码：前端按 contracts 实现并保留平台可测试标记（`#app`、`#main-content`、`#toast-region`、`[data-nav]` 等，contracts 更具体时以 contracts 为准）；后端实现契约中的实体与 API；QA 测试按该项目的 AC/端点编写（16–30 个高价值用例、三文件结构仍为平台 QA 契约）；DevOps smoke 只固定 health/首页/OpenAPI，业务只读 GET 按该项目 OpenAPI 选 1–2 个。
 - backend 可在 `app/` 下按需拆分业务模块（真实运行中出现了 core/services/filters/schemas/queries 等拆分）；`app/static/` 仍属于前端、不得覆盖。
 - 提示词加入精炼与成本控制要求（文档篇幅、避免重复读大文件）；仍需真实模型遵守，属于软约束而非门禁。
-- **部署冒烟去业务化**：真实鉴权应用暴露了 `DeploymentManager._run_smoke_checks` 仍把 v1 DeskFlow 的 `/api/tickets`（匿名 200 数组）与 `/api/stats` 当作必需检查的问题；鉴权应用返回 401 被误判 unhealthy 并触发错误返工。v2 最终实现：`health`（启动轮询）、`homepage`、`openapi` 与任何非 optional 检查是必需项；`tickets_api`、`stats_api` 标记 `optional:true`，通过时不阻塞，失败只留证据不导致 unhealthy。`_gate_devops` 只要求非 optional 检查全部通过且至少 2 项；Demo/集成测试的 5 项仍全过（因业务接口兼容）。新增两个根测试覆盖。
+- **部署冒烟去业务化**：真实鉴权应用暴露了 `DeploymentManager._run_smoke_checks` 仍把某一历史业务形状的 `/api/tickets`（匿名 200 数组）与 `/api/stats` 当作必需检查的问题；鉴权应用返回 401 被误判 unhealthy 并触发错误返工。v2 最终实现：`health`（启动轮询）、`homepage`、`openapi` 与任何非 optional 检查是必需项；`tickets_api`、`stats_api` 标记 `optional:true`，通过时不阻塞，失败只留证据不导致 unhealthy。`_gate_devops` 只要求非 optional 检查全部通过且至少 2 项；Demo/集成测试的 5 项仍全过（因业务接口兼容）。新增两个根测试覆盖。
 
 ### 13.9 数据库迁移与测试
 

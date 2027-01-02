@@ -3,7 +3,11 @@ name: Multi-JAgent CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**.md']
   pull_request:
+    paths-ignore: ['docs/**', '**.md']
+  schedule:
+    - cron: '0 2 * * *'
 
 permissions:
   contents: read
@@ -90,7 +94,8 @@ jobs:
           echo "frontend dist OK: ${#refs[@]} hashed refs, $js_refs js, $css_refs css"
       - name: Run unit and integration tests
         timeout-minutes: 25
-        run: python -m pytest -rf
+        # 覆盖率门槛先保守设 55，基线稳定后提升到 65
+        run: python -m pytest -rf --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=55
 
   package:
     name: Verify wheel ships API only (no legacy web assets)
@@ -110,3 +115,66 @@ jobs:
           cd /tmp
           /tmp/mj-wheel-venv/bin/python -c "from importlib import resources; root = resources.files('multijagent.web'); static = root / 'static'; assert not static.exists() or not [e.name for e in static.iterdir()], 'wheel 仍打包了前端静态资源，前端应只存在于独立 frontend/ 工程'; assert not (static / 'index.html').is_file(), 'wheel 不应包含 index.html'; from multijagent.web.app import create_app; app = create_app(); paths = {getattr(r, 'path', '') for r in app.routes}; assert '/' not in paths, f'后端不应再暴露页面路由: {sorted(paths)}'; assert '/api/health' in paths; print('wheel ships API only: OK')"
           /tmp/mj-wheel-venv/bin/multijagent agents
+
+  e2e:
+    name: Nightly browser smoke (Playwright + built frontend)
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -e ".[dev,browser]"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('pyproject.toml') }}
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Start API and frontend preview
+        run: |
+          python -m multijagent dashboard --host 127.0.0.1 --port 8787 &
+          (cd frontend && npm run preview -- --port 4173 &)
+          npx --yes wait-on http://127.0.0.1:8787/api/health http://127.0.0.1:4173 -t 60000
+      - name: Browser smoke
+        run: python scripts/browser_smoke.py --channel "" --dashboard-url http://127.0.0.1:4173 --shots-dir artifacts/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-shots
+          path: artifacts/shots
+          retention-days: 7
+
+  docker:
+    name: Nightly docker build & nginx config check
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build frontend image
+        run: docker build --target frontend -t mj-frontend:ci .
+      - name: Build backend image
+        run: docker build --target backend -t mj-backend:ci .
+      - name: Validate nginx config
+        run: docker run --rm -v "$PWD/deploy/nginx/frontend.conf:/etc/nginx/conf.d/default.conf:ro" nginx:1.27-alpine nginx -T > /dev/null
+      - name: Smoke frontend container
+        run: |
+          docker run -d --name mj-fe -p 8080:80 mj-frontend:ci
+          sleep 3
+          curl -fsS http://127.0.0.1:8080/ | grep -q 'id="app"'
+          docker rm -f mj-fe

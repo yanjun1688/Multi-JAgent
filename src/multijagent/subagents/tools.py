@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import os
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
+from .. import policy
 from ..checkpoints import ApprovalManager, CheckpointManager, detect_high_risk
 from ..config import Settings
 from ..mcp_client import MCPClientManager
@@ -22,11 +26,24 @@ from ..models import (
     ReplyToParentArgs,
     SendSubAgentMessageArgs,
     SpawnSubAgentArgs,
+    SubmitPlanArgs,
 )
-from ..sandbox import build_sanitized_env, wrap_sandbox_command
+from ..sandbox import (
+    BoundedTextRing,
+    build_sanitized_env,
+    docker_kill_command,
+    kill_process_tree,
+    wrap_sandbox_command,
+)
 from ..skills import discover_skills, load_skill_content
 from ..storage import ArtifactStore, StorageError, Workspace
+from ..task_ledger import (
+    dead_code_blocker,
+    open_tasks_blockers,
+    unverified_change_blocker,
+)
 from ..tools.deployment import DeploymentManager
+from ..tools.exec_core import allowlist_from_env, allowlist_violation
 from ..tools.git_ops import git_status_and_diff
 from ..tools.testing import TestRunner
 from ..tools.web_tools import fetch_url, web_search
@@ -94,6 +111,27 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "replace_all": {"type": "boolean", "description": "是否替换所有匹配项，默认 false"},
         },
         ["path", "old_text", "new_text"],
+    ),
+    "multi_edit_file": _tool(
+        "multi_edit_file",
+        "对同一个文件原子性地批量执行多处查找替换（任一失败全不落盘，大幅节省编码轮次）。",
+        {
+            "path": {"type": "string", "description": "目标文件路径"},
+            "edits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "old_text": {"type": "string"},
+                        "new_text": {"type": "string"},
+                        "replace_all": {"type": "boolean"},
+                    },
+                    "required": ["old_text", "new_text"],
+                },
+                "description": "按顺序应用的替换列表",
+            },
+        },
+        ["path", "edits"],
     ),
     "delete_file": _tool(
         "delete_file",
@@ -235,12 +273,23 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
     ),
     "search_memory": _tool(
         "search_memory",
-        "检索当前工作区与全局持久化记忆。",
+        "检索当前工作区与全局持久化记忆：空白分词 AND 匹配（中英文均可，每个词都需命中正文或分类）。"
+        "只返回列表与摘要；需要某条正文全文时，请用返回结果里的 id 调用 read_memory(id)。",
         {
-            "query": {"type": "string", "description": "可选：关键词过滤"},
+            "query": {"type": "string", "description": "可选：关键词（空白分词 AND 匹配，中英文均可）"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "最多返回条数"},
         },
         [],
+    ),
+    "read_memory": _tool(
+        "read_memory",
+        "按 id 读取单条持久记忆全文；读取会累计使用次数（use_count/last_used_at）并记录 memory_used 事件；"
+        "先用 build 的记忆索引或 search_memory 找到 id。",
+        {
+            "id": {"type": "string", "description": "记忆 ID（来自系统提示词里的记忆索引或 search_memory 结果）"},
+            "max_chars": {"type": "integer", "minimum": 1, "maximum": 4000, "description": "可选：正文最多返回字符数，默认 2000，上限 4000"},
+        },
+        ["id"],
     ),
     "delete_memory": _tool(
         "delete_memory",
@@ -327,6 +376,42 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
         {"subagent_id": {"type": "string", "description": "子代理 ID"}},
         ["subagent_id"],
     ),
+    "create_tasks": _tool(
+        "create_tasks",
+        "把多步交付拆成结构化待办写入任务账本（run_tasks）。开工先把待办建好；finish_task 前每个任务必须是 done（附 evidence）或带 blocked_reason 的 blocked。",
+        {
+            "tasks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "任务标题"},
+                        "acceptance_criteria": {"type": "string", "description": "可验证的验收标准"},
+                    },
+                    "required": ["title"],
+                },
+                "description": "要创建的任务列表",
+            }
+        },
+        ["tasks"],
+    ),
+    "update_task": _tool(
+        "update_task",
+        "更新任务账本里某个任务的状态与证据：done 需附 evidence（测试输出/文件路径），blocked 必颻 blocked_reason。",
+        {
+            "task_id": {"type": "string", "description": "任务 ID（task-xxxxxxxx）"},
+            "status": {"type": "string", "enum": ["pending", "in_progress", "done", "blocked"], "description": "新状态"},
+            "evidence": {"type": "string", "description": "完成证据：真实测试输出、变更文件、命令结果"},
+            "blocked_reason": {"type": "string", "description": "阻塞原因（status=blocked 时必填）"},
+        },
+        ["task_id"],
+    ),
+    "list_tasks": _tool(
+        "list_tasks",
+        "列出本 run 的结构化任务账本（状态、验收标准、证据）。",
+        {},
+        [],
+    ),
     "finish_task": _tool(
         "finish_task",
         "主 Agent 完成全部目标后调用，向用户提交结构化的最终答复与交付物清单。",
@@ -349,6 +434,18 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         ["status", "summary", "reply"],
     ),
+    "submit_plan": _tool(
+        "submit_plan",
+        "Plan 模式下只读调研完成后调用，向用户提交结构化执行计划并暂停等待批准。",
+        {
+            "title": {"type": "string", "description": "计划标题"},
+            "summary": {"type": "string", "description": "方案概述与目标边界"},
+            "steps": {"type": "array", "items": {"type": "string"}, "description": "有序执行步骤列表"},
+            "files_to_touch": {"type": "array", "items": {"type": "string"}, "description": "预计修改或新增的文件路径"},
+            "risks": {"type": "array", "items": {"type": "string"}, "description": "潜在风险与验证方式"},
+        },
+        ["title", "summary", "steps"],
+    ),
 }
 
 _SUMMARY_KEYS = (
@@ -365,6 +462,8 @@ _SUMMARY_KEYS = (
     "passed",
     "failed",
     "error",
+    "rule_id",
+    "approval_comment",
 )
 
 
@@ -387,6 +486,37 @@ def _require_str(args: dict[str, Any], key: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"参数 {key} 必须是字符串")
     return value
+
+
+def _canonical_args_json(args: dict[str, Any]) -> str:
+    """参数的规范 JSON（键序无关、无多余空白），用于幂等键与参数指纹。"""
+    return json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _idempotency_key(run_id: str, tool: str, args: dict[str, Any]) -> str:
+    """PLAT-01 幂等键：``sha256(run_id|tool|canonical_json(args))``。
+
+    同一 run 内同工具同参数（与 dict 键序无关）必然得到同一个键；不同 run 互不干扰，
+    这样断点重试 / 重复工具调用只会真正执行一次副作用。
+    """
+    payload = f"{run_id}|{tool}|{_canonical_args_json(args)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _clamp_max_chars(value: Any, *, default: int = 2000, low: int = 1, high: int = 4000) -> int:
+    """把可选的字符上限参数夹到 ``[low, high]``。
+
+    ``None`` / 布尔 / 非数字 / ``<= 0`` 一律视为非法输入，安全回落 ``default``（默认 2000）。
+    """
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    if number < low:
+        return default
+    return min(number, high)
 
 
 def _content_arg(args: dict[str, Any]) -> str:
@@ -450,9 +580,12 @@ class AgentToolExecutor:
         self.mcp_manager = mcp_manager
         self.files_changed: list[str] = []
         self.artifacts_written: list[str] = []
+        # 防虚报第二层：本轮改过的源码文件（仅当 run_tests 返回 ok=True 才清空）与新建的 src 模块。
+        self.dirty_code_files: set[str] = set()
+        self.new_source_modules: set[str] = set()
         self._test_version = 0
 
-        read_only_blocked = {"write_file", "edit_file", "delete_file", "run_command", "command_status", "stop_command", "deploy_local"}
+        read_only_blocked = {"write_file", "edit_file", "multi_edit_file", "delete_file", "run_command", "command_status", "stop_command", "deploy_local"}
         filtered: list[str] = []
         for name in allowed_tools:
             if self.permission_mode == "read_only" and name in read_only_blocked:
@@ -490,41 +623,76 @@ class AgentToolExecutor:
             content = {"ok": False, "error": "工具参数必须是 JSON 对象"}
             self._emit_tool(name, {}, content, ok=False)
             return content, None
+        policy_decision = policy.evaluate_tool_call(
+            name,
+            args,
+            workspace_root=self.workspace.root,
+            permission_mode=self.permission_mode,
+        )
         decision = AgentHarness.evaluate_tool_call(
             name,
             args,
             workspace_root=self.workspace.root,
             permission_mode=self.permission_mode,
         )
-        if decision.action == "block":
+        if decision.action == "block" or policy_decision.decision == "deny":
+            # 硬拦截：既有 harness_blocked + rule_id 结构保持不变（向后兼容）。
+            self._emit_policy(policy.EVENT_TYPE_POLICY_DECISION, policy_decision, tool=name)
+            rule_id = decision.rule_id or policy_decision.rule_id
+            reason = decision.reason or policy_decision.reason
             content = {
                 "ok": False,
                 "harness_blocked": True,
-                "rule_id": decision.rule_id,
-                "error": f"[Agent Harness 安全拦截 {decision.rule_id}] {decision.reason}",
+                "rule_id": rule_id,
+                "error": f"[Agent Harness 安全拦截 {rule_id}] {reason}",
             }
             self._emit_tool(name, args, content, ok=False)
             return content, None
+        approval_comment = ""
         if self.approvals is not None:
             risk = detect_high_risk(name, args, self.workspace)
             if risk is not None:
                 category, reason, preview = risk
-                approved = self.approvals.request_approval(
-                    agent_id=self.agent_id,
-                    agent_label=self.agent_label,
-                    tool=name,
-                    category=category,
-                    reason=reason,
-                    preview=preview,
-                )
-                if not approved:
-                    content = {"ok": False, "error": f"高危操作未获人工审批或已拒绝：{reason}"}
+                ask_kwargs = {
+                    "agent_id": self.agent_id,
+                    "agent_label": self.agent_label,
+                    "tool": name,
+                    "category": category,
+                    "reason": reason,
+                    "preview": preview,
+                }
+                requester = getattr(self.approvals, "request_approval_with_result", None)
+                if callable(requester):
+                    result = requester(rule_id=policy_decision.rule_id, **ask_kwargs)
+                    allowed = bool(getattr(result, "allowed", bool(result)))
+                    approval_comment = str(getattr(result, "comment", "") or "")
+                else:  # 兼容只实现 request_approval 的桩对象
+                    allowed = bool(self.approvals.request_approval(**ask_kwargs))
+                # 命中即记账（含被批准 / 被拒绝）
+                self._emit_policy(policy.EVENT_TYPE_POLICY_DECISION, policy_decision, tool=name)
+                if not allowed:
+                    error_text = (
+                        f"[策略规则 {policy_decision.rule_id or 'POLICY'}] "
+                        f"高危操作未获人工审批或已拒绝：{reason}"
+                    )
+                    if approval_comment:
+                        error_text += f"；人工意见：{approval_comment}"
+                    content = {
+                        "ok": False,
+                        "error": error_text,
+                        "rule_id": policy_decision.rule_id,
+                        "decision": policy_decision.decision,
+                        "approval_comment": approval_comment,
+                    }
                     self._emit_tool(name, args, content, ok=False)
                     return content, None
         try:
             content, terminal = self._dispatch(name, args)
             if isinstance(content, dict):
                 content = AgentHarness.sanitize_untrusted_output(name, content)
+                if approval_comment:
+                    # 人工审批意见回灌给 Agent，便于其自我纠正
+                    content["approval_comment"] = approval_comment
             ok = bool(content.get("ok", True)) if isinstance(content, dict) else True
             self._emit_tool(name, args, content, ok=ok)
             return content, terminal
@@ -547,13 +715,166 @@ class AgentToolExecutor:
             data["result"] = summary
         self._emit("tool_call", f"{self.agent_label} 调用 {name}", data)
 
+    def _emit_policy(self, event_type: str, decision: policy.PolicyDecision, *, tool: str) -> None:
+        """把策略判定写进审计事件（``policy_decision``），失败不影响主流程。"""
+        data = decision.to_event_data(tool=tool, agent_id=self.agent_id)
+        message = f"策略判定 [{decision.decision}] {decision.rule_id}：{decision.reason}"[:400]
+        db = getattr(self.runtime, "db", None)
+        if db is not None and hasattr(db, "add_event"):
+            try:
+                db.add_event(self.run_id, event_type, message, data=data)
+            except Exception:  # noqa: BLE001 - 审计失败不能影响主流程
+                pass
+        if self._emit is not None:
+            try:
+                self._emit(event_type, f"策略判定 {decision.rule_id}", data)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _record_file_change(self, path: str) -> None:
         if path not in self.files_changed:
             self.files_changed.append(path)
 
+    def _shared_set(self, attr: str) -> set[str]:
+        """Run-scoped set shared across executors (main agent + subagents) via the runtime."""
+        shared = getattr(self.runtime, attr, None)
+        if isinstance(shared, set):
+            return shared
+        shared = set()
+        try:
+            setattr(self.runtime, attr, shared)
+        except Exception:  # noqa: BLE001 - runtime may be a frozen / stub object in tests
+            return shared
+        return shared
+
+    def _note_code_edit(self, path: str, *, created: bool = False) -> None:
+        """Track source edits for the Layer-2 ``finish_task`` gate (verified-change gate)."""
+        clean = str(path or "").replace("\\", "/")
+        if not clean.endswith(".py"):
+            return
+        if clean.startswith("tests/") or "/tests/" in clean:
+            return
+        self.dirty_code_files.add(clean)
+        self._shared_set("run_dirty_code_files").add(clean)
+        if created:
+            self.new_source_modules.add(clean)
+            self._shared_set("run_new_source_modules").add(clean)
+
+    def completion_gate_blockers(self) -> list[str]:
+        """Layer-2 deterministic gates checked right before ``finish_task``."""
+        if not bool(getattr(self.settings, "completion_gates_enabled", False)):
+            return []
+        blockers: list[str] = []
+        db = getattr(self.runtime, "db", None)
+        if db is not None and hasattr(db, "list_tasks"):
+            blockers.extend(open_tasks_blockers(db, self.run_id))
+        blockers.extend(
+            unverified_change_blocker(
+                self.dirty_code_files | self._shared_set("run_dirty_code_files"),
+                has_tests_dir=(self.workspace.root / "tests").is_dir(),
+                can_run_tests=self.allowed("run_tests"),
+            )
+        )
+        blockers.extend(
+            dead_code_blocker(
+                self.workspace.root,
+                self.new_source_modules | self._shared_set("run_new_source_modules"),
+            )
+        )
+        return blockers
+
+    def _emit_memory_used(
+        self,
+        memory_id: str,
+        *,
+        scope: Any = None,
+        category: Any = None,
+        use_count: int = 0,
+        chars: int = 0,
+        truncated: bool = False,
+    ) -> None:
+        """MEM-03：读取记忆时写一条 ``memory_used`` 审计事件（失败不影响主流程）。"""
+        memo = f"读取记忆 {memory_id}（第 {use_count} 次使用，共 {chars} 字" + ("，已截断）" if truncated else "）")
+        data = {
+            "memory_id": memory_id,
+            "use_count": use_count,
+            "chars": chars,
+            "scope": scope,
+            "category": category,
+            "truncated": truncated,
+        }
+        if self._emit is None:
+            return
+        try:
+            self._emit("memory_used", memo[:200], data)
+        except Exception:  # noqa: BLE001 - 审计失败不能影响读取结果
+            pass
+
+    def _emit_completion_gate_blocked(self, blockers: list[str]) -> None:
+        db = getattr(self.runtime, "db", None)
+        if db is not None and hasattr(db, "add_event"):
+            try:
+                db.add_event(
+                    self.run_id,
+                    "completion_gate_blocked",
+                    "完成门禁拦截 finish_task：" + blockers[0][:200],
+                    data={"agent_id": self.agent_id, "blockers": blockers},
+                )
+            except Exception:  # noqa: BLE001 - 审计失败不能影响主流程
+                pass
+        if self._emit is not None:
+            try:
+                self._emit("completion_gate_blocked", "完成门禁拦截了 finish_task", {"blockers": blockers})
+            except Exception:  # noqa: BLE001
+                pass
+
     def _record_artifact(self, name: str) -> None:
         if name not in self.artifacts_written:
             self.artifacts_written.append(name)
+
+    def _idempotency_db(self) -> Any:
+        """PLAT-01：返回支持幂等表的 db；桩 runtime 没有 db（或能力缺失）时返回 None。"""
+        db = getattr(self.runtime, "db", None)
+        if db is None:
+            return None
+        if not hasattr(db, "get_idempotent_result") or not hasattr(db, "save_idempotent_result"):
+            return None
+        return db
+
+    @staticmethod
+    def _lookup_idempotent(db: Any, key: str) -> dict[str, Any] | None:
+        """命中幂等键时返回可直接回放的响应体（带 ``replayed: True``）；未命中返回 None。"""
+        if db is None:
+            return None
+        try:
+            cached = db.get_idempotent_result(key)
+        except Exception:  # noqa: BLE001 - 查幂等表失败按未命中处理，宁可重跑也不炸主流程
+            return None
+        if not isinstance(cached, dict):
+            return None
+        result = cached.get("result")
+        if not isinstance(result, dict):
+            return None
+        return {**result, "replayed": True, "idempotency_key": key}
+
+    def _cache_idempotent_result(
+        self,
+        db: Any,
+        key: str,
+        *,
+        tool: str,
+        args: dict[str, Any],
+        result: dict[str, Any],
+    ) -> None:
+        """把首次成功执行的结果写进幂等表（同 key 不覆盖）；写失败不影响已成功的工具结果。"""
+        if db is None:
+            return
+        args_hash = hashlib.sha256(_canonical_args_json(args).encode("utf-8")).hexdigest()
+        try:
+            json.dumps(result, ensure_ascii=False, default=str)
+            db.save_idempotent_result(key, run_id=self.run_id, tool=tool, args_hash=args_hash, result=result)
+        except Exception:  # noqa: BLE001 - 幂等缓存失败不能把已成功的副作用报成失败
+            pass
 
     def _read_before_snapshot(self, path: str) -> tuple[bool, str | None, Any]:
         try:
@@ -581,6 +902,7 @@ class AgentToolExecutor:
             before_exists, before_text, target_abs = self._read_before_snapshot(path)
             res = self.workspace.write_text_scoped(path, content, self.write_scope)
             self._record_file_change(res["path"])
+            self._note_code_edit(res["path"], created=not before_exists)
             if self.checkpoints is not None and target_abs is not None:
                 self.checkpoints.record(
                     abs_path=target_abs,
@@ -602,6 +924,7 @@ class AgentToolExecutor:
             before_exists, before_text, target_abs = self._read_before_snapshot(path)
             res = self.workspace.edit_text_scoped(path, old_text, new_text, self.write_scope, replace_all=replace_all)
             self._record_file_change(res["path"])
+            self._note_code_edit(res["path"])
             if self.checkpoints is not None and target_abs is not None:
                 after_text = target_abs.read_text(encoding="utf-8", errors="replace") if target_abs.is_file() else ""
                 self.checkpoints.record(
@@ -616,11 +939,37 @@ class AgentToolExecutor:
                 )
             return {"ok": True, **res, "message": f"已更新 {res['path']}（替换 {res['replacements']} 处）"}, None
 
+        if name == "multi_edit_file":
+            path = _require_str(args, "path")
+            edits = args.get("edits")
+            if not isinstance(edits, list) or not edits:
+                raise ValueError("edits 必须是非空数组")
+            before_exists, before_text, target_abs = self._read_before_snapshot(path)
+            res = self.workspace.multi_edit_text_scoped(path, edits, self.write_scope)
+            self._record_file_change(res["path"])
+            self._note_code_edit(res["path"])
+            if self.checkpoints is not None and target_abs is not None:
+                after_text = target_abs.read_text(encoding="utf-8", errors="replace") if target_abs.is_file() else ""
+                self.checkpoints.record(
+                    abs_path=target_abs,
+                    display_path=res["path"],
+                    existed_before=before_exists,
+                    before_text=before_text,
+                    after_text=after_text,
+                    agent_id=self.agent_id,
+                    agent_label=self.agent_label,
+                    tool="multi_edit_file",
+                )
+            return {"ok": True, **res, "message": f"已批量更新 {res['path']}（{res['edits_applied']} 组 / {res['replacements']} 处）"}, None
+
         if name == "delete_file":
             path = _require_str(args, "path")
             before_exists, before_text, target_abs = self._read_before_snapshot(path)
             res = self.workspace.delete_file_scoped(path, self.write_scope)
             self._record_file_change(res["path"])
+            self._note_code_edit(res["path"])
+            self.new_source_modules.discard(str(res["path"]).replace("\\", "/"))
+            self._shared_set("run_new_source_modules").discard(str(res["path"]).replace("\\", "/"))
             if self.checkpoints is not None and target_abs is not None:
                 self.checkpoints.record(
                     abs_path=target_abs,
@@ -705,6 +1054,12 @@ class AgentToolExecutor:
             art_name = _require_str(args, "name").strip()
             content = _content_arg(args)
             title = _optional_str(args, "title")
+            idem_key = _idempotency_key(self.run_id, "write_artifact", args)
+            idem_db = self._idempotency_db()
+            replayed = self._lookup_idempotent(idem_db, idem_key)
+            if replayed is not None:
+                # PLAT-01 命中：直接回放首次结果，绝不重复写产物 / 重复记产物清单。
+                return replayed, None
             record = self.artifacts.write_text(
                 run_id=self.run_id,
                 stage_id=self.agent_id,
@@ -714,7 +1069,15 @@ class AgentToolExecutor:
                 title=title,
             )
             self._record_artifact(art_name)
-            return {"ok": True, "artifact": record, "message": f"已写入产物 {art_name}"}, None
+            payload: dict[str, Any] = {
+                "ok": True,
+                "artifact": record,
+                "message": f"已写入产物 {art_name}",
+                "replayed": False,
+                "idempotency_key": idem_key,
+            }
+            self._cache_idempotent_result(idem_db, idem_key, tool="write_artifact", args=args, result=payload)
+            return payload, None
 
         if name == "run_tests":
             tests_dir = self.workspace.root / "tests"
@@ -731,12 +1094,21 @@ class AgentToolExecutor:
                 workspace=self.workspace.root,
                 target=str(args.get("target") or "").strip(),
             )
+            if res.get("ok"):
+                self.dirty_code_files.clear()
+                self._shared_set("run_dirty_code_files").clear()
             return res, None
 
         if name == "deploy_local":
             port = args.get("port")
             if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
                 raise ValueError("port 必须是整数")
+            idem_key = _idempotency_key(self.run_id, "deploy_local", args)
+            idem_db = self._idempotency_db()
+            replayed = self._lookup_idempotent(idem_db, idem_key)
+            if replayed is not None:
+                # PLAT-01 命中：直接回放首次部署结果，绝不再调 deployment_manager.deploy。
+                return replayed, None
             record = self.deployment_manager.deploy(
                 run_id=self.run_id,
                 workspace=self.workspace.root,
@@ -744,7 +1116,7 @@ class AgentToolExecutor:
                 version=1,
                 requested_port=port,
             )
-            return {
+            deploy_payload: dict[str, Any] = {
                 "ok": record["status"] == "healthy",
                 "status": record["status"],
                 "url": record["url"],
@@ -752,7 +1124,13 @@ class AgentToolExecutor:
                 "pid": record["pid"],
                 "checks": record.get("checks", []),
                 "error": record.get("error"),
-            }, None
+                "replayed": False,
+                "idempotency_key": idem_key,
+            }
+            if deploy_payload["ok"]:
+                # 只有部署真的健康才缓存；失败结果不缓存，断点重试才能真重试。
+                self._cache_idempotent_result(idem_db, idem_key, tool="deploy_local", args=args, result=deploy_payload)
+            return deploy_payload, None
 
         if name == "run_command":
             if self.permission_mode == "read_only":
@@ -782,12 +1160,37 @@ class AgentToolExecutor:
                 return started, None
 
             timeout = min(300, max(1, int(args.get("timeout_seconds") or 30)))
+            # 执行前先过可执行文件白名单（MULTIJ_SHELL_ALLOWLIST，CSV；未设置 = 不启用）。
+            allowlist = allowlist_from_env()
+            blocked_executable = allowlist_violation(command, allowlist, shell=True)
+            if blocked_executable:
+                return {
+                    "ok": False,
+                    "exit_code": -2,
+                    "cwd": str(cwd_path) if cwd_rel == "." else cwd_rel,
+                    "stdout": "",
+                    "stderr": "",
+                    "error": f"可执行文件不在白名单内: {blocked_executable}（调整 MULTIJ_SHELL_ALLOWLIST 后重试）",
+                }, None
+            sandbox_mode = getattr(self.settings, "sandbox_mode", "process")
+            container_name = (
+                f"mja-sbx-{self.run_id[-8:]}-{int(time.time() * 1000) % 100000}" if sandbox_mode == "docker" else None
+            )
             wrapped_cmd, use_shell = wrap_sandbox_command(
                 command,
                 cwd_path,
-                sandbox_mode=getattr(self.settings, "sandbox_mode", "process"),
+                sandbox_mode=sandbox_mode,
                 docker_image=getattr(self.settings, "docker_image", "python:3.11-slim"),
+                container_name=container_name,
             )
+            # 让子进程自成一个进程组，超时时才能整棵树强杀（否则 sh -c 的子进程会变孤儿）。
+            spawn_kwargs: dict[str, Any] = {}
+            if os.name == "nt":
+                spawn_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                )
+            else:
+                spawn_kwargs["start_new_session"] = True
             proc = subprocess.Popen(
                 wrapped_cmd,
                 cwd=cwd_path,
@@ -798,14 +1201,15 @@ class AgentToolExecutor:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                **spawn_kwargs,
             )
-            out_chunks: list[str] = []
-            err_chunks: list[str] = []
+            out_ring = BoundedTextRing(32_000)
+            err_ring = BoundedTextRing(32_000)
 
-            def _pump(pipe: Any, sink: list[str], stream_name: str) -> None:
+            def _pump(pipe: Any, ring: BoundedTextRing, stream_name: str) -> None:
                 try:
                     for line in iter(pipe.readline, ""):
-                        sink.append(line)
+                        ring.append(line)
                         if self.live_sink is not None:
                             self.live_sink(
                                 {
@@ -823,8 +1227,8 @@ class AgentToolExecutor:
                     except OSError:
                         pass
 
-            t_out = threading.Thread(target=_pump, args=(proc.stdout, out_chunks, "stdout"), daemon=True)
-            t_err = threading.Thread(target=_pump, args=(proc.stderr, err_chunks, "stderr"), daemon=True)
+            t_out = threading.Thread(target=_pump, args=(proc.stdout, out_ring, "stdout"), daemon=True)
+            t_err = threading.Thread(target=_pump, args=(proc.stderr, err_ring, "stderr"), daemon=True)
             t_out.start()
             t_err.start()
             timed_out = False
@@ -832,12 +1236,23 @@ class AgentToolExecutor:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                proc.kill()
+                kill_process_tree(proc)
+                if container_name:
+                    # docker 客户端进程被杀后容器可能仍在跑，按名字强制清理。
+                    try:
+                        subprocess.run(
+                            docker_kill_command(container_name),
+                            capture_output=True,
+                            check=False,
+                            timeout=15,
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
             t_out.join(timeout=2.0)
             t_err.join(timeout=2.0)
 
-            stdout_tail = "".join(out_chunks)[-16_000:]
-            stderr_tail = "".join(err_chunks)[-16_000:]
+            stdout_tail = out_ring.tail(16_000)
+            stderr_tail = err_ring.tail(16_000)
             if timed_out:
                 return {
                     "ok": False,
@@ -893,6 +1308,39 @@ class AgentToolExecutor:
             limit = int(args.get("limit") or 30)
             items = self.runtime.db.list_memories(scope=str(self.workspace.root), query=query, limit=limit)
             return {"ok": True, "count": len(items), "memories": items}, None
+
+        if name == "read_memory":
+            mem_id = _require_str(args, "id").strip()
+            if not mem_id:
+                raise ValueError("id 不能为空")
+            max_chars = _clamp_max_chars(args.get("max_chars"), default=2000, low=1, high=4000)
+            db = getattr(self.runtime, "db", None)
+            if db is None:
+                return {"ok": False, "error": "记忆存储不可用"}, None
+            rec = db.get_memory(mem_id)
+            if rec is None:
+                return {"ok": False, "error": f"记忆不存在: {mem_id}"}, None
+            # touch_memory 只累加 last_used_at / use_count，绝不修改 updated_at（保 KV-cache 前缀稳定）。
+            touched = db.touch_memory(mem_id) or rec
+            content = str(rec.get("content") or "")
+            truncated = len(content) > max_chars
+            use_count = int(touched.get("use_count") or 0)
+            self._emit_memory_used(
+                mem_id,
+                scope=rec.get("scope"),
+                category=rec.get("category"),
+                use_count=use_count,
+                chars=len(content),
+                truncated=truncated,
+            )
+            return {
+                "ok": True,
+                # 用 touch 之后的记录回传，保证 memory.use_count / last_used_at 与顶层 use_count 一致
+                # （否则同一响应里两份使用计数会互相矛盾）。
+                "memory": {**touched, "content": content[:max_chars]},
+                "use_count": use_count,
+                "truncated": truncated,
+            }, None
 
         if name == "delete_memory":
             mem_id = _require_str(args, "memory_id")
@@ -952,7 +1400,43 @@ class AgentToolExecutor:
             subagent_id = _require_str(args, "subagent_id")
             return self.runtime.cancel_subagent(subagent_id), None
 
+        if name == "create_tasks":
+            raw_tasks = args.get("tasks")
+            if not isinstance(raw_tasks, list) or not raw_tasks:
+                raise ValueError("tasks 必须是非空数组")
+            created = self.runtime.db.create_tasks(self.run_id, [t for t in raw_tasks if isinstance(t, dict)])
+            if not created:
+                raise ValueError("每个任务都必须有非空 title")
+            return {"ok": True, "count": len(created), "tasks": created}, None
+
+        if name == "update_task":
+            task_id = _require_str(args, "task_id")
+            updated = self.runtime.db.update_task(
+                self.run_id,
+                task_id,
+                status=args.get("status") or None,
+                evidence=args.get("evidence"),
+                blocked_reason=args.get("blocked_reason"),
+            )
+            if updated is None:
+                raise ValueError(f"找不到任务: {task_id}")
+            return {"ok": True, "task": updated}, None
+
+        if name == "list_tasks":
+            tasks = self.runtime.db.list_tasks(self.run_id)
+            open_count = len([t for t in tasks if t.get("status") in {"pending", "in_progress"}])
+            return {"ok": True, "count": len(tasks), "open_count": open_count, "tasks": tasks}, None
+
         if name == "finish_task":
+            blockers = self.completion_gate_blockers()
+            if blockers:
+                self._emit_completion_gate_blocked(blockers)
+                return {
+                    "ok": False,
+                    "error": "finish_task 被完成门禁拦截：仍有未核实的完成条件。",
+                    "blockers": blockers,
+                    "message": "不要把未完成或未验证的工作当成已完成。请逐条补齐上面的阻塞项，再重新调用 finish_task。",
+                }, None
             parsed = FinishTaskArgs.model_validate(args)
             terminal = {
                 "kind": "finish_task",
@@ -975,5 +1459,13 @@ class AgentToolExecutor:
                 "artifacts": merged_artifacts,
             }
             return {"ok": True, "message": "已向父代理提交回复"}, terminal
+
+        if name == "submit_plan":
+            parsed = SubmitPlanArgs.model_validate(args)
+            terminal = {
+                "kind": "submit_plan",
+                "plan": parsed.model_dump(),
+            }
+            return {"ok": True, "message": "执行计划已提交，等待用户批准"}, terminal
 
         raise ValueError(f"未知工具: {name}")

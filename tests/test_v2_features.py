@@ -19,7 +19,12 @@ from multijagent.providers.base import LLMProvider, LLMResponse, ToolCall
 from multijagent.providers.openai_compat import OpenAICompatibleProvider
 from multijagent.service import ConflictError, RunService
 from multijagent.storage import Workspace
-from multijagent.subagents.compaction import _assistant_message, compact_history, prune_successful_write_rounds
+from multijagent.subagents.compaction import (
+    _assistant_message,
+    compact_history,
+    history_size,
+    prune_successful_write_rounds,
+)
 from multijagent.subagents.tools import _content_arg
 from multijagent.tools.deployment import DeploymentManager
 from multijagent.web.app import create_app
@@ -118,7 +123,7 @@ def test_successful_write_rounds_are_pruned_and_old_turns_compact() -> None:
                 "content": json.dumps({"ok": True, "path": f"f{index}.py", "content": "Z" * 5000}),
             }
         )
-    before = sum(len(json.dumps(message)) for message in messages)
+    before = history_size(messages)
     changed, old_size, new_size = compact_history(messages, budget=8000, keep_recent=4)
     assert changed is True
     assert old_size == before

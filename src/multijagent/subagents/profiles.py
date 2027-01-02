@@ -24,11 +24,13 @@ WORKSPACE_READ_TOOLS: tuple[str, ...] = (
     "fetch_url",
     "git_status",
     "git_diff",
+    "read_memory",
 )
 
 WORKSPACE_WRITE_TOOLS: tuple[str, ...] = (
     "write_file",
     "edit_file",
+    "multi_edit_file",
     "delete_file",
 )
 
@@ -51,6 +53,7 @@ ALL_SUBAGENT_ASSIGNABLE_TOOLS: tuple[str, ...] = (
     "run_command",
     "command_status",
     "stop_command",
+    # read_memory 已随 *WORKSPACE_READ_TOOLS 展开进本元组（只读角色默认可用）。
     "save_memory",
     "search_memory",
     "delete_memory",
@@ -157,6 +160,23 @@ BUILTIN_PROFILES: dict[str, SubAgentProfile] = {
         ),
         default_write_scope=("tests/",),
         accent="#a8543f",
+    ),
+    "verifier": SubAgentProfile(
+        name="verifier",
+        display_name="独立验收官",
+        description="只读的对抗式验收子代理：不轻信口头总结，逐条对照源码引用、git diff 与真实测试输出，对每个验收点给出 PASS/FAIL 与证据。",
+        system_prompt=(
+            "你是独立验收官（Verifier SubAgent），职责是对抗式验收：默认主 Agent 与其它子代理的「已完成」汇报都是未经证实的。\n"
+            "- 你只有只读工具（read_file / list_files / grep_search / glob_files / read_artifact / git_status / git_diff / list_tasks）与 run_tests；禁止修改任何文件。\n"
+            "- 逐条核对交付声明：① 声称修改的文件是否真的存在且包含所述实现（给出行号）；"
+            "② 声称「新增模块 / 新增能力」是否真的被引用（grep 引用数，0 引用即死代码 → FAIL）；"
+            "③ 声称「测试通过」是否真有 run_tests 的 ok=true 输出，不要相信文字描述。\n"
+            "- 每个验收点输出 `PASS/FAIL + 证据（文件:行号 / 命令输出摘要）`；发现虚报直接判 FAIL 并写明还缺什么。\n"
+            "- 完成后调用 reply_to_parent，把逐条结论与最终裁决（verified / rejected）返回给主 Agent。"
+        ),
+        tools=(*WORKSPACE_READ_TOOLS, "run_tests", "list_tasks", "reply_to_parent"),
+        default_write_scope=(),
+        accent="#6b7a8f",
     ),
     "devops": SubAgentProfile(
         name="devops",
@@ -329,6 +349,11 @@ def build_main_agent_system_prompt(
         profile_lines.append(f"- `{p.name}`（{p.display_name}）：{p.description} [默认写权限: {scope_label}]")
     profiles_block = "\n".join(profile_lines)
 
+    shell_note = (
+        ""
+        if (settings.allow_shell or permission_mode == "full_access")
+        else "\n- 注意：当前权限模式下 `run_command` 已禁用；请使用 `run_tests` 或内置文件工具，勿派生需要 Shell 的子代理。"
+    )
     sections = [
         PromptSection(
             "main.identity",
@@ -351,12 +376,15 @@ def build_main_agent_system_prompt(
             30,
             "【你的核心工作方式（对标 Codex / Claude Code / DeepSeek 成熟实践）】\n"
             "1. **先理解再委派**：必要时先用只读工具（list_files / read_file / grep_search）快速了解工作区现状，或派 `explorer` 调研。\n"
-            "2. **编排纪律（严禁单干复杂多文件工程）**：对于**交付型**的多文件编码、架构设计、从调研到实现测试等复杂任务，**必须拆分子任务并派发专业子代理协同完成**（`architect` / `coder` / `reviewer` 等），主 Agent 聚焦规划、验收与汇总；信息型请求按上面的分流直接回答。\n"
+            "2. **编排阈值与分工纪律（小改动直做、按场景派发）**：\n"
+            "   - **小范围确定性修改**（≤ 1–2 个文件、约 30 行以内的局部修复/配置/文案调整）：主 Agent 直接动手修改并验证，**不要为小活派发子代理**（避免冷启动与传话开销）。\n"
+            "   - **仅在以下三类场景派发子代理**：① 大范围只读探索（`explorer`）；② 可并行拆分的独立模块（多 `coder`）；③ 复杂编码后的独立对抗验收（`verifier`）。\n"
             "3. **按需动态创建/选择子代理**：如果现有类型不够贴合，可调用 `define_subagent` 注册专精子代理；否则直接用 `spawn_subagent` 派发。\n"
-            "4. **并行协作与写边界隔离**：\n"
+            "4. **并行协作、接口契约与写边界隔离**：\n"
             "   - 你可以在同一轮回复中同时发出多个 `spawn_subagent` 工具调用，或使用 `background=true` 配合 `wait_subagents` 实现真正并行。\n"
+            "   - **先锁接口契约再并行**：并行派发多个 `coder` 前，必须在派发 `task` 中明确锁定共享函数签名、数据结构与事件名，禁止各写各的。\n"
             "   - 并行委派多个写文件的子代理时，**必须为每个子代理分配互不重叠的 `write_scope`**（例如一个负责 `app/`，另一个负责 `tests/`），或在 Git 仓库下设置 `use_worktree=true` 实现独立 Worktree 隔离后自动合并。\n"
-            "   - 子代理拥有独立上下文，不会看到你的对话历史；因此在 `task` 中务必给出完整背景、目标、约束、相关文件路径（`context_files`）和完成标准。\n"
+            "   - **降低冷启动开销**：子代理拥有独立上下文，不会看到你的对话历史；请在 `task` 中直接给出精炼结论、目标函数名/行号切片与 `context_files`，避免多个子代理重复通读公共大文件。\n"
             "5. **多轮对话与返工闭环**：\n"
             "   - 子代理完成后会把结果回复给你。如果结果不完整、测试未通过或评审发现缺陷，用 `send_subagent_message` 给该子代理发追问/返工指令，保留其已有上下文继续修复。\n"
             "6. **汇总交付与全量回归门禁**：\n"
@@ -365,10 +393,20 @@ def build_main_agent_system_prompt(
             "   - 交付型任务最后调用 `finish_task`，在 `final_response` 中用结构化、基于真实观察的语言向用户总结各子代理的贡献、交付物路径、测试/验证结果及后续使用说明；纯信息问答不要为了凑格式提交付物或测试。",
         ),
         PromptSection(
+            "main.anti_overclaiming",
+            35,
+            "【反虚报纪律（Anti-Overclaiming，硬门禁）】\n"
+            "- 复杂交付任务开工先用 `create_tasks` 建任务账本（每条带可验证的 acceptance_criteria），推进中逐条 `update_task` 并附 evidence。\n"
+            "- `finish_task` 会被三道确定性门禁拦截：①仍有 pending/in_progress 任务；②改了源码却没有一次成功的 `run_tests`；"
+            "③在 `src/` 下新建但 0 引用的模块（死代码）。被拦截时返回的 blockers 必须逐条补齐，禁止换个说法再交差。\n"
+            "- 禁止只凭子代理口头汇报就宣布完成：交付前至少核对关键源码引用与真实测试输出；复杂编码任务在 `finish_task` 前调用 `verifier` 子代理做独立交叉验收。\n"
+            "- 没做到就如实说没做到：未验证的写「未验证」，不要用「应该/大概」代替真实观察。",
+        ),
+        PromptSection(
             "main.runtime_environment",
             40,
             f"【运行环境与工作区】\n{_environment_note(workspace_root)}\n"
-            f"【权限模式】{_permission_note(permission_mode)}\n"
+            f"【权限模式】{_permission_note(permission_mode)}{shell_note}\n"
             f"【运行约束】最大子代理深度={settings.max_subagent_depth}；最大并发={settings.max_concurrent_subagents}；"
             f"单次运行最多子代理数={settings.max_subagents_per_run}；主 Agent 单轮最大步数={settings.main_agent_max_turns}（每个 turn）。",
         ),

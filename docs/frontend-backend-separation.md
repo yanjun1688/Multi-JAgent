@@ -369,12 +369,55 @@ ruff check src tests
 
 ## 验证记录
 
-2027-01-01 在本机（Windows / Python 3.11.9 / Node 22.16 / npm 11.9）验证：
+本机（Windows / Python 3.11 `.venv` / Node 22）实测摘要。涉及 Vite 构建产物一律写成通配形式（如 `dist/assets/index-[hash].js`、`dist/assets/style-[hash].css`，命名规则见 `frontend/vite.config.js` 的 `assetFileNames: 'assets/[name]-[hash][extname]'` / `entryFileNames: 'assets/[name]-[hash].js'`），本文档不记录任何写死的 hash 文件名。
 
-- `scripts/verify.ps1` 退出 0：ruff、compileall、前端 `npm run check`（7 个文件）、`npm run build`、dist 资源断言（hash JS/CSS/背景图真实存在）和 pytest 全过。
-- 后端只出 API：`GET http://127.0.0.1:8787/api/health` → 200；`GET /`、`/index.html`、`/static/app.js` → 404；`GET /api/runs` → 200 JSON 数组。
-- 独立前端 preview：`GET /` → 200（含 `id="app"` 和 `/assets/*` hash 资源）；`GET /api/health`、`/api/runs` 经代理 → 200。
-  本机 4173 被系统拒绝监听（EACCES），实测改用 `--port 5180`；默认配置仍是 4173，换机器/换端口不影响架构结论。
-- SSE：`GET /api/runs/<id>/events/stream` 直连后端与经前端代理均返回 `text/event-stream`，首块实时到达；Cookie/登录开启态的 401 与 Set-Cookie 由 `tests/test_frontend_backend_separation.py` 的 TestClient 用例覆盖（本机 `MULTIJ_ACCESS_TOKEN` 未设置）。
-- `docker compose config -q` 退出 0；`.github/workflows/ci.yml` 与 `docker-compose.yml` 经 `yaml.safe_load` 解析；Dockerfile 的三个 stage 与 compose 的 target、nginx 配置路径互相核对存在。
-- Docker daemon 本机未启动（`docker info` 报找不到 Docker Desktop Linux pipe），因此 `docker build`、`docker compose up`、`nginx -t` 没有实机执行；这是当前验证边界，不应当作已通过。
+### 1. 静态配置校验
+
+- `docker-compose.yml`：顶层键只有 `services` 与 `volumes`。
+- `multijagent` 服务：`build.target: backend`，暴露 `8787:8787` 与 `8765:8765`，带 `healthcheck`（`urllib.request.urlopen('http://127.0.0.1:8787/api/health')`）。
+- `frontend` 服务：`build.target: frontend`，端口映射 `8080:80`，`depends_on: multijagent: condition: service_healthy`。
+- `.github/workflows/ci.yml`：jobs 为 `quality`（10 steps：checkout → setup-python → pip install → ruff → setup-node → npm install → `npm run check` → `npm run build` → dist 产物断言 → `pytest`）与 `package`（3 steps：checkout → setup-python → 构建 wheel 并在隔离环境断言"后端只出 API"）。
+- `Dockerfile` 的 stage 为 `frontend-build` / `frontend` / `backend`，compose 中两个 `target` 都能在 Dockerfile 中一一对上；最后一个 stage 是 `backend`，单独 `docker build .` 行为不变。
+- `deploy/nginx/frontend.conf` 存在且被 Dockerfile `COPY deploy/nginx/frontend.conf /etc/nginx/conf.d/default.conf` 引入；反代目标指向 `multijagent:8787`（`proxy_pass http://multijagent:8787;`，不带 URI 部分，不做路径重写）；`root /usr/share/nginx/html;` 与 `COPY --from=frontend-build /app/frontend/dist /usr/share/nginx/html` 匹配；`location /api/` 内含 `proxy_buffering off`、`gzip off`，`location /` 内含 `try_files $uri $uri/ /index.html`（SSE 不缓冲 + SPA fallback）。
+
+### 2. 容器工具链
+
+- `docker --version` → 28.1.1；`docker compose version` → v2.35.1-desktop.1。
+- `docker compose config -q` → **退出码 0**（compose 文件语法与变量插值合法）。
+- `docker info` 失败：`DockerDesktopLinuxEngine` 命名管道不存在，Docker daemon 未启动。
+
+### 3. 后端 8787 实测
+
+- `GET /api/health` → 200；`GET /api/ready` → 200；`GET /api/auth/status` → 200，body 为 `{"required":false,"authenticated":true}`；`GET /openapi.json` → 200。
+- `/openapi.json` 列出 60 条 path，全部以 `/api/` 开头，**没有** `/`。
+- `GET /`、`GET /index.html`、`GET /static/app.js` → 均 **404**（后端不再托管页面，属预期行为）。
+
+### 4. 前端经代理实测（Vite preview + 代理端口 5180）
+
+- 本机 4173 被系统拒绝监听（EACCES），实测改用 `--port 5180`；默认配置仍是 4173，换机器/换端口不影响架构结论。
+- `GET /` → 200 且返回 `index.html`（含 `id="app"`，**不含** `/static/` 与 `/src/` 引用）；页面引用的构建产物 JS/CSS（`dist/assets/*-[hash].js|css`）均 200。
+- 经代理访问 `/api/health`、`/api/ready`、`/api/auth/status`、`/openapi.json` → 均 200；`/api/runs` → 200 且返回 JSON 数组。
+- `GET /index.html` → 200、`GET /static/app.js` → 200（后者由 SPA fallback 回落到 `index.html`，不是旧静态资源）。
+
+### 5. SSE（不缓冲验证）
+
+- `GET /api/runs/{run_id}/events/stream` 直连 8787 与经 5180 代理 → 均 200。
+- 两端响应头一致：`content-type: text/event-stream; charset=utf-8`、`cache-control: no-cache, no-transform`、`x-accel-buffering: no`、`transfer-encoding: chunked`。
+- 两端口均能实时读到 `event: live_delta`，且两个连接的 `seq` 起点不同 → 代理层未做整包缓冲（否则不会各自从不同位置开始流式到达）。
+
+### 6. 鉴权
+
+- 当前环境 `MULTIJ_ACCESS_TOKEN` 未设置：`POST /api/auth/login` → 200，`{"ok":true,"required":false}`，且响应**没有** `Set-Cookie`（符合"未开启鉴权"的预期）。
+- 401（缺少/错误 token）与 `multij_access` Cookie 下发链路目前由 `tests/test_frontend_backend_separation.py` 的 E 组单测覆盖，**未做开启态实机验证**。
+
+### 7. 用户复跑
+
+- `scripts/verify.ps1` → exit 0。
+- 全量 pytest → **126 passed, 2 skipped**。
+
+### 8. 未验证与剩余风险
+
+1. **Docker daemon 未启动** → 未执行 `docker build`、`docker compose up`、`nginx -t`；镜像构建、nginx 配置语法与容器间 `multijagent:8787` 解析都还没有实机证据。
+2. **CI 未在 GitHub 远端执行**，包括 `setup-node` 的 `cache: ${{ hashFiles('frontend/package-lock.json') != '' && 'npm' || '' }}` 表达式行为。
+3. **鉴权开启态 401 未实机验证**（仅单测覆盖）。
+4. **SSE 只在 Vite 代理路径下验证**，未在 nginx `proxy_buffering off` 路径下复测（两者结论不可互相替代）。

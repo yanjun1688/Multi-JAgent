@@ -191,11 +191,19 @@ class OpenAICompatibleProvider(LLMProvider):
                                 )
                 break
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if emitted_any:
-                    raise ProviderError(f"流式响应中断: {type(exc).__name__}: {exc}") from exc
                 if attempt < self.max_retries:
+                    if is_cancelled is not None and is_cancelled():
+                        raise StreamCancelled("运行已取消") from exc
+                    content_parts.clear()
+                    reasoning_parts.clear()
+                    tool_buffers.clear()
+                    finish_reason = ""
+                    raw_usage = {}
+                    emitted_any = False
                     self._sleep(min(2.0**attempt, 8.0))
                     continue
+                if emitted_any:
+                    raise ProviderError(f"流式响应中断: {type(exc).__name__}: {exc}") from exc
                 return self.chat(messages, tools)
 
         raw_calls = [
@@ -299,12 +307,25 @@ class OpenAICompatibleProvider(LLMProvider):
         )
         cached_tokens = max(0, min(prompt_tokens, raw_cached))
         cache_miss_tokens = prompt_tokens - cached_tokens
+        completion_details = usage.get("completion_tokens_details") or {}
+        raw_reasoning = (
+            (completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else 0)
+            or usage.get("reasoning_tokens")
+            or 0
+        )
+        raw_cache_write = (
+            usage.get("cache_creation_input_tokens")
+            or (details.get("cache_write_tokens") if isinstance(details, dict) else 0)
+            or 0
+        )
         return {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": max(prompt_tokens + completion_tokens, int(usage.get("total_tokens") or 0)),
             "cached_tokens": cached_tokens,
             "cache_miss_tokens": cache_miss_tokens,
+            "reasoning_tokens": max(0, int(raw_reasoning)),
+            "cache_write_tokens": max(0, int(raw_cache_write)),
         }
 
     def _parse_response(self, response: httpx.Response) -> LLMResponse:

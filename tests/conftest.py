@@ -15,7 +15,7 @@ def make_settings(tmp_path) -> Callable[..., Settings]:
             "data_dir": tmp_path / "data",
             "runs_dir": tmp_path / "runs",
             "provider": "demo",
-            "model": "scripted-deskflow-v1",
+            "model": "scripted-demo-v1",
             "deploy_port": 0,
             "max_turns": 16,
         }
