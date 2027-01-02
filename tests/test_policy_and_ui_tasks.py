@@ -709,7 +709,7 @@ def test_task_ui_code_has_no_absolute_urls_or_unsafe_snippets() -> None:
 # 10. 无死代码
 # --------------------------------------------------------------------------- #
 def test_policy_engine_is_wired_into_backend() -> None:
-    assert (ROOT / "src" / "multijagent" / "policy.py").is_file()
+    assert (ROOT / "src" / "multijagent" / "policy" / "__init__.py").is_file()
 
     checkpoints_src = _read(ROOT / "src" / "multijagent" / "checkpoints.py")
     assert "import policy" in checkpoints_src
