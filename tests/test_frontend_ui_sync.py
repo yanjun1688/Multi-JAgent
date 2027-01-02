@@ -32,7 +32,8 @@ PACKAGE_JSON = REPO_ROOT / "frontend" / "package.json"
 @pytest.fixture(scope="module")
 def app_source() -> str:
     assert APP_JS.is_file(), f"未找到 {APP_JS}"
-    return APP_JS.read_text(encoding="utf-8", errors="replace")
+    files = [*sorted((REPO_ROOT / "frontend" / "src" / "js").glob("app_*.js")), APP_JS]
+    return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)
 
 
 @pytest.fixture(scope="module")

@@ -651,7 +651,8 @@ def test_new_inspector_rendering_escapes_all_untrusted_values() -> None:
 
 
 def test_app_js_fetches_task_ledger_and_posts_approval_comment() -> None:
-    text = _read(APP_JS)
+    app_files = [*sorted((FRONTEND / "src" / "js").glob("app_*.js")), APP_JS]
+    text = "\n".join(_read(p) for p in app_files if p.is_file())
 
     assert re.search(r"/api/runs/\$\{[^}]*\}/tasks", text), "app.js 未拉取 /api/runs/{run_id}/tasks"
     assert "state.tasks" in text
@@ -698,7 +699,7 @@ def test_task_ui_code_has_no_absolute_urls_or_unsafe_snippets() -> None:
         "cdn.jsdelivr",
         "unpkg.com",
     )
-    for path in (APP_JS, INSPECTOR_JS):
+    for path in (*sorted((FRONTEND / "src" / "js").glob("app_*.js")), APP_JS, INSPECTOR_JS):
         text = _read(path)
         assert "http://" not in text, f"{path.name} 引入了绝对 http URL"
         assert "https://" not in text, f"{path.name} 引入了绝对 https URL"

@@ -177,7 +177,8 @@ def test_frontend_main_js_import_order_is_preserved() -> None:
 
 
 def test_frontend_app_js_keeps_xss_and_a11y_hardening() -> None:
-    javascript = (FRONTEND / "src" / "app.js").read_text(encoding="utf-8")
+    js_files = [*sorted((FRONTEND / "src" / "js").glob("app_*.js")), FRONTEND / "src" / "app.js"]
+    javascript = "\n".join(p.read_text(encoding="utf-8") for p in js_files if p.is_file())
     for required in APP_JS_REQUIRED:
         assert required in javascript, f"frontend/src/app.js 缺少 {required!r}"
     for forbidden in APP_JS_FORBIDDEN:
