@@ -58,7 +58,7 @@ def test_imp07_to_imp10_main_prompt_contains_dispatch_threshold_and_contracts(tm
 
 def test_imp01_soft_wrapup_threshold_covers_smaller_max_turns() -> None:
     """IMP-01: 源码中子代理软收口提醒对 max_turns >= 4 生效，避免短预算子代理硬撞上限。"""
-    runtime_src = Path(__file__).resolve().parents[1] / "src" / "multijagent" / "subagents" / "runtime.py"
+    runtime_src = Path(__file__).resolve().parents[1] / "src" / "multijagent" / "subagents" / "runtime" / "loop_mixin.py"
     text = runtime_src.read_text(encoding="utf-8")
     assert "max_turns >= 4 and _step_index == max_turns - 3" in text
     assert "【软收口提醒】" in text
