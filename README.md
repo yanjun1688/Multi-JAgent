@@ -1,217 +1,220 @@
+<div align="center">
+
 # Multi-JAgent
 
-Multi-JAgent 是一个本地运行的 **Agent Harness 与控制台**：主 Agent 根据任务动态选择/派发 SubAgent 团队，在隔离工作区内读写文件、检索、调用工具、执行测试与本地部署，并把每一步的上下文、工具调用、费用、缓存和产物记录为可审计事件。
+**透明、可控、可回滚的本地多智能体 AI 工程团队与可视化控制台**
 
-当前版本：`2.0.0`（开发中更新见 [CHANGELOG.md](CHANGELOG.md)）。
+[![Version](https://img.shields.io/badge/version-2.0.0-111827?style=flat-square)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![Node](https://img.shields.io/badge/Node.js-20+-339933?style=flat-square&logo=node.js&logoColor=white)](frontend/package.json)
+[![License](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 
-![Multi-JAgent 执行轨迹与上下文面板](docs/screenshots/dashboard-current.png)
+[核心能力](#-核心能力) · [3 分钟上手](#-3-分钟快速上手) · [界面预览](#-界面预览) · [技术附录](#-技术附录按需展开) · [深入文档](#-深入文档)
 
-> **前后端已分离**。`frontend/` 是独立 Vite 工程；后端只提供 JSON/SSE API，不再托管页面。
-> 打开 `http://127.0.0.1:8787/` 得到 404 是正确行为，请访问前端端口（见下方启动步骤）。
+<br />
 
-## 主要能力
+<img src="docs/screenshots/dashboard-current.png" alt="Multi-JAgent 可视化控制台与执行轨迹" width="920" />
 
-- **动态主 Agent + SubAgent**：内置 `explorer` / `architect` / `coder` / `reviewer` / `devops` / `general` / `analyst` / `writer` 角色模板，也可动态注册角色；支持前后台派发、`send_subagent_message` 返工、并发/数量预算。默认是**两层团队**（主 Agent → 直接 SubAgent，`max_subagent_depth=1`）；只有显式调高深度且父角色允许嵌套时才启用第三层。
-- **工具与边界**：文件读写/搜索、网页抓取与搜索、脚本命令、测试、应用部署、产物版本、Git 状态/Diff 与可选 worktree；按权限模式（`read_only` / `workspace_write` / `full_access`）和 `write_scope` 限制写操作。
-- **上下文管理（DSH 风格）**：token 使用量锚点 + 启发式压力估算、超大工具结果 head/tail 修剪、同模型摘要 checkpoint（`<compacted-summary>`）、上下文溢出重试、原始内容归档；见 [docs/context-management.md](docs/context-management.md)。
-- **可观测性**：每次 LLM 调用快照（`runtime/llm_calls/<step>.json`）、上下文压缩归档、`llm_call` / `context_compacted` 事件、token/成本/缓存命中统计、上下文透视弹窗。术语与 DSH 对齐：
-  - `turn_index`：外层一次用户任务 / follow-up / resume 调用；
-  - `step_in_turn`：当前 turn 内的模型调用步，从 1 开始；
-  - `step`：跨主/子 Agent 的全局快照序号；
-  - `main_agent_max_turns` 是历史字段名，语义为“每 turn 的最大 step 数”。
-- **任务路由与提示词分层**：主提示词按 `main.identity`、`main.task_routing`、`main.subagent_catalog`、`main.collaboration_protocol`、`main.runtime_environment` 与项目规则/记忆/Skills 等命名 section 组装（`subagents/prompt_layers.py`）。普通知识问答默认直接回答，不派子 Agent、不写文件；只有交付型任务进入工程协作流程。详见 [docs/prompt-and-eval-research.md](docs/prompt-and-eval-research.md)。
-- **恢复与交付**：协作式取消、按 run 恢复（带 `--note`）、中断子 Agent 恢复、SSE 实时事件、产物/工作区导出、可选访问令牌（Cookie / Bearer）与用户角色权限。
-- **前端独立工程**：Vite 构建的原生 JS/CSS 控制台，包含会话、任务看板、用量账单、工程回归评测、记忆、规则、MCP、运行设置与用户管理；图表显示按每次调用实际窗口计算的上下文压力、缓存命中、turn/step 和显著缓存回退点。
+</div>
 
-## 快速开始
+---
+
+## 💡 为什么需要 Multi-JAgent？
+
+市面上的 Agent 工具往往像一个“黑盒”：你把任务丢进去，不知道它派了谁、上下文有没有膨胀、缓存为什么突然失效、改坏了文件怎么回滚、甚至不知道它声称的“已完成”是不是幻觉。
+
+**Multi-JAgent 为工程团队而生**，把多智能体协作变成像现代 IDE 一样**看得见、管得住、测得准、可审计**的工作流：
+
+| 常见痛点 | Multi-JAgent 的解法 |
+|---|---|
+| **黑盒消耗，费用失控** | 每步 LLM 调用实时记录上下文压力、缓存命中率、四色 Token 构成与人民币费用，提供 **Context X-Ray** 缓存归因透视。 |
+| **长任务越跑越慢 / 忘掉前面目标** | 采用 **DSH 官方级上下文引擎**：追加式 Event Log + In-History 前缀缓存复用 + 超大输出自动溢出到 **Spill Store**。 |
+| **后台空转轮询、失败只能重来** | **事件驱动 Actor 邮箱 + Turn Yield 休眠唤醒**，后台任务完成后 `<task-notification>` 自动推送；失败子代理保留历史原地续跑。 |
+| **AI 幻觉虚报、误删本地文件** | **反虚报三道硬门禁**（任务账本 / 实测验证 / 产物核验）+ **Agent Harness 安全熔断** + 每次写改删自动 Diff 快照一键回滚。 |
+
+---
+
+## 🚀 核心能力
+
+### 1. 动态 AI 工程团队（事件驱动协作）
+- **专精角色模板开箱即用**：内置 `explorer`（只读探索）、`architect`（方案架构）、`coder`（编码实现）、`reviewer`（代码评审）、`devops`（测试部署）、`analyst`、`writer`、`general`，也支持运行时通过 `define_subagent` 动态创建专精角色。
+- **真正并行的事件驱动调度**：主 Agent 可一次派发多个子代理（支持独立 Git Worktree 隔离后自动合并），无轮询等待；主 Agent 挂起让出轮次（Turn Yield）后，后台子代理完成或用户实时纠偏（Steering）立即唤醒。
+- **断点与失败原地续跑**：子代理遇到瞬时故障或步数耗尽时，保留上下文与已改文件，直接通过 `send_subagent_message(..., extra_turns=...)` 从断点恢复，拒绝重复冷启动烧 Token。
+
+### 2. DSH 官方级上下文管理与 Spill Store
+- **追加式 Event Log 为单一事实来源**：所有对话消息、压缩边界（`compaction/start` / `summary` / `end`）与 `surfaceOp: replace` 均以不可变 JSONL 追加落盘，原始记忆永不丢失。
+- **In-History 缓存友好压缩**：达到阈值时复用热前缀与相同工具 Schema 发起摘要，不破坏服务端 KV-Cache。
+- **Spill Store 自动溢出落盘**：遇到超大工具返回或超长日志时自动裁剪为紧凑预览并落盘，Agent 可用 `read_spilled_output` 按偏移量精准分段读取关键片段。
+
+### 3. 全景透明的 Web 控制台与交互式 CLI
+- **执行轨迹与 Context X-Ray**：双轨/融合图表直观展示每次调用的 Context 占用、缓存断层（Cache Break）与成本归因。
+- **工程化工作区治理**：独立拆分**用量账单**（按部门/模型统计与人民币计费）、**工程回归评测**（一键收集历史失败任务重跑对比）、**记忆管理**（全局 vs 项目目录隔离）、**项目规则**（直接编辑 `AGENTS.md`）与 **MCP 扩展**（端点配置、鉴权与一键真实连通性探测）。
+- **双端一致体验**：既可在现代化 Web 控制台操作，也可在终端直接使用 `multijagent chat` 交互式会话或 `multijagent run` 自动化交付。
+
+### 4. 纵深安全护栏与可控交付
+- **三态权限边界**：`read_only`（只读零写入）、`workspace_write`（工作区内按子代理 `write_scope` 隔离）、`full_access`（本地全权限），配合 Plan 模式先出方案、用户审批后再动手。
+- **Agent Harness 安全拦截**：拦截高危破坏性命令、管道执行脚本、敏感路径与越权外发，连续违规自动熔断；关键命令支持人工审批放行。
+- **一键 Diff 回滚与归档导出**：每次文件修改自动生成 Snapshot 与 Unified Diff，支持单步回滚与整次运行 `.zip` 证据包导出。
+
+---
+
+## ⚡ 3 分钟快速上手
 
 ### 环境要求
+- **Python 3.11+**
+- **Node.js 20+**（仅运行/构建 Web 控制台时需要）
 
-- Python **≥ 3.11**
-- Node.js **≥ 20.19 或 22**（只有开发/构建前端时需要）
-- 可选：Google Chrome（浏览器 UI 冒烟）；Docker Desktop（容器部署时）
-
-### 1. 安装后端
+### 第一步：安装与配置
 
 ```powershell
-cd D:\Project\Multi-JAgent
+git clone https://github.com/yanjun1688/Multi-JAgent.git
+cd Multi-JAgent
+
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-Copy-Item .env.example .env   # 然后填入 LLM_API_KEY / 模型配置；不要把 .env 提交到 Git
+Copy-Item .env.example .env   # 填入你的 LLM_BASE_URL / LLM_MODEL_NAME / LLM_API_KEY
 ```
 
-### 2. 启动后端 API（默认 8787）
+### 第二步：启动控制台（推荐）
+
+打开两个终端分别启动后端服务与前端控制台：
 
 ```powershell
+# 终端 1：启动后端控制面 API（默认端口 8787）
 .\.venv\Scripts\python.exe -m multijagent dashboard --port 8787
 ```
 
-`dashboard` 是历史子命令名；现在它只提供 `/api/*`、`/openapi.json` 与 SSE。`GET /`、`/index.html`、`/static/*` 返回 404。
-
-### 3. 启动前端控制台
-
 ```powershell
+# 终端 2：启动前端控制台（默认访问 http://127.0.0.1:5173）
 cd frontend
 npm ci
-npm run dev          # http://127.0.0.1:5173，/api 代理到 http://127.0.0.1:8787
-# 或预览生产构建：
-npm run build
-npm run preview -- --port 4173    # http://127.0.0.1:4173
+npm run dev
 ```
 
-如果 Windows 报 `listen EACCES`（保留端口），改用空闲端口，例如 `npm run preview -- --port 5180`，然后打开 `http://127.0.0.1:5180`。`dashboard --open` 会打开 `MULTIJ_FRONTEND_URL`（默认 `http://127.0.0.1:4173`），不会打开 API 的 8787 根路径。
+打开浏览器访问 **`http://127.0.0.1:5173`**，即可直接新建对话、切换工作区目录并实时观察 AI 团队协作。
 
-前端环境变量：
-
-| 变量 | 用途 |
-|---|---|
-| `MULTIJ_API_TARGET` | Vite dev/preview 的 `/api` 代理目标，默认 `http://127.0.0.1:8787` |
-| `MULTIJ_PREVIEW_API_TARGET` | 仅 preview 覆盖代理目标 |
-| `MULTIJ_FRONTEND_URL` | `dashboard --open` 与 `scripts/browser_smoke.py` 的前端地址 |
-
-### 4. 运行任务
+### 第三步：命令行直接使用（可选）
 
 ```powershell
-# 离线 Demo，不消耗真实模型 Token
+# 交互式终端对话
+.\.venv\Scripts\python.exe -m multijagent chat
+
+# 一键下达工程任务
+.\.venv\Scripts\python.exe -m multijagent run --task "为项目新增用户审计日志模块并补充 pytest 单元测试"
+
+# 离线体验 Demo 模式（不消耗真实模型 Token）
 .\.venv\Scripts\python.exe -m multijagent run --demo --provider demo --port 0
 
-# 真实模型：先在 .env 配置 LLM_BASE_URL / LLM_MODEL_NAME / LLM_API_KEY
-.\.venv\Scripts\python.exe -m multijagent run --task "为销售团队做一个客户拜访记录与跟进看板：支持录入、按状态与负责人筛选、本地持久化。"
-
-# 同一 run 追加任务（保留上下文）
-.\.venv\Scripts\python.exe -m multijagent followup <run_id> "补充按日期排序并更新测试。"
-
-# 恢复 / 取消 / 状态 / 导出
-.\.venv\Scripts\python.exe -m multijagent resume <run_id> --note "修复 QA 反馈的问题"
-.\.venv\Scripts\python.exe -m multijagent cancel <run_id>
-.\.venv\Scripts\python.exe -m multijagent status <run_id>
+# 续跑 / 恢复 / 导出证据包
+.\.venv\Scripts\python.exe -m multijagent followup <run_id> "补充边界测试"
+.\.venv\Scripts\python.exe -m multijagent resume <run_id> --note "修复评审意见"
 .\.venv\Scripts\python.exe -m multijagent export <run_id> -o exports\<run_id>.zip
 ```
 
-完整命令可用 `python -m multijagent --help` 或各子命令 `--help` 查看。关键 HTTP 接口：
+---
 
-- `GET /api/health`、`GET /api/ready`、`GET /api/meta`
-- `POST /api/runs`（创建）、`POST /api/runs/{id}/followup`、`POST /api/runs/{id}/resume`、`POST /api/runs/{id}/cancel`
-- `GET /api/runs/{id}`、`GET /api/runs/{id}/events/stream`（SSE）
-- `GET /api/runs/{id}/context-snapshots/{step}`（上下文透视）
-- `GET /api/analytics/usage`（用量/费用/缓存）、`GET /api/evals`（工程回归记录）
+## 🖼 界面预览
 
-需要让 Agent 调用 shell 命令时，设置 `MULTIJ_ALLOW_SHELL=1`（或在 run 权限为 `full_access`）；默认关闭。`.env` 中当前配置的密钥/模型只在本机有效，本 README 不重复密钥，也不假设具体模型上限。
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/dashboard-current.png" alt="对话工作台与执行轨迹" />
+      <br /><sub><b>对话工作台与执行轨迹</b> · 实时流式输出与双轨缓存图表</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/dashboard-agents.png" alt="角色模板与协同成员" />
+      <br /><sub><b>AI 团队角色模板</b> · 按职责与写权限隔离的多代理协作</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/dashboard-artifact.png" alt="代码 Diff 与证据产物" />
+      <br /><sub><b>Diff 快照与产物预览</b> · 每次修改自动留痕并支持一键回滚</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/dashboard-mobile.png" alt="移动端响应式适配" />
+      <br /><sub><b>响应式设计</b> · 桌面与移动端（390px）均无横向溢出</sub>
+    </td>
+  </tr>
+</table>
 
-## 配置速查
+---
 
-完整模板见 [.env.example](.env.example)；下面只列关键项（代码默认值为准）。
+## 🔧 技术附录（按需展开）
 
-| 变量 | 说明 |
-|---|---|
-| `LLM_BASE_URL` / `LLM_MODEL_NAME` / `LLM_API_KEY` | 兼容 OpenAI 的网关；`LLM_*` 优先于旧 `MULTIJ_*` 别名 |
-| `MULTIJ_PROVIDER` | `demo` 或 `openai`；不设时检测到 `LLM_*` 自动用 `openai` |
-| `LLM_MAX_OUTPUT_TOKENS` | 请求 `max_tokens` / 上下文预算公式的 O |
-| `LLM_MAX_TOTAL_TOKENS` | 每个 run 累计 input+output 硬预算；达到即失败（0=不限） |
-| `LLM_CONTEXT_WINDOW` / `MULTIJ_CONTEXT_WINDOW` | 模型上下文窗口 W（token）；默认 524288（DeepSeek flash 需按实际路由确认） |
-| `LLM_COMPACTION_THRESHOLD_RATIO` / `LLM_COMPACTION_HEADROOM_TOKENS` / `LLM_COMPACTION_RETAIN_RATIO` | 压缩阈值/余量/近期保留，默认 0.8 / 65536 / 0.16 |
-| `LLM_TOOL_PRUNE_THRESHOLD_CHARS` / `..._HEAD_CHARS` / `..._TAIL_CHARS` | 压缩触发后工具结果 head/marker/tail 修剪，默认 8192 / 4096 / 1024 |
-| `MULTIJ_CONTEXT_COMPACTION` | 上下文管理总开关，默认 `true` |
-| `MULTIJ_MAIN_AGENT_MAX_TURNS` / `MULTIJ_SUBAGENT_MAX_TURNS` | 每个外层 turn 的最大 step 数（默认 24 / 16） |
-| `MULTIJ_MAX_SUBAGENT_DEPTH` | 子代理嵌套深度上限，默认 **1**：主 Agent 可派直接 SubAgent，但 SubAgent 不再派孙代理。设为 2 才开启第三层（仅 `general` 或自定义 `allow_nested_subagents=True` 的角色可用） |
-| `MULTIJ_ALLOW_SHELL` | 是否允许 `run_command`（默认 `false`） |
-| `MULTIJ_ACCESS_TOKEN` | 可选共享访问令牌；开启后 API 需 Cookie/Bearer |
-| `MULTIJ_HOST` / `MULTIJ_PORT` | 后端监听地址/端口，默认 `127.0.0.1` / `8787` |
+<details>
+<summary><b>关键环境变量速查（完整配置见 .env.example）</b></summary>
 
-> `LLM_HISTORY_CHAR_BUDGET` 是旧版字符预算兼容字段，当前运行时已不再使用。
+| 变量 | 说明 | 默认值 |
+|---|---|---|
+| `LLM_BASE_URL` / `LLM_MODEL_NAME` / `LLM_API_KEY` | OpenAI 兼容网关配置 | — |
+| `MULTIJ_PROVIDER` | `openai` 或 `demo` | 自动检测 |
+| `LLM_CONTEXT_WINDOW` | 模型上下文窗口大小（token） | `524288` |
+| `LLM_COMPACTION_THRESHOLD_RATIO` | 触发上下文压缩的比例阈值 | `0.8` |
+| `MULTIJ_MAX_SUBAGENT_DEPTH` | 子代理嵌套深度（`1` = 两层团队） | `1` |
+| `MULTIJ_ALLOW_SHELL` | 非完全权限下是否允许 `run_command` | `false` |
+| `MULTIJ_ACCESS_TOKEN` | 可选控制台共享访问令牌 | 关闭 |
+| `MULTIJ_HOST` / `MULTIJ_PORT` | 后端 API 监听地址与端口 | `127.0.0.1:8787` |
 
-## 工程结构与架构
+</details>
 
-```text
-frontend/                    独立 Vite 前端（原生 JS + Vite，无 UI 框架）
-  src/app.js                 路由、状态、页面
-  src/js/inspector.js        执行轨迹 / 上下文与缓存图表 / 协同成员
-  src/js/views_workspace.js  用量账单、工程回归、记忆、规则、MCP、设置、角色模板
-src/multijagent/
-  subagents/runtime.py       主 Agent run_loop、子 Agent 线程/工具循环、恢复
-  subagents/profiles.py      SubAgent 角色模板与提示词构造
-  subagents/prompt_layers.py 有序 PromptSection 组装器
-  subagents/context_mgmt.py  token 压力计量、工具修剪、摘要 checkpoint、溢出恢复
-  subagents/compaction.py    旧版字符预算 helper（仅兼容旧调用/测试）
-  providers/                  OpenAI-compatible / demo provider
-  tools/                     工作区、测试、部署、Git、web 搜索等工具
-  service.py / db.py         RunService、SQLite 持久化、统计
-  web/app.py                 纯 API FastAPI 应用（无静态页面路由）
-  evals.py                   本机工程回归 Eval Harness
-  cli.py                     multijagent CLI
-scripts/verify.ps1|sh        全量校验（ruff、compileall、前端 build/dist 断言、pytest）
-scripts/browser_smoke.py     可选 Playwright 真实 Chrome UI 冒烟
-deploy/nginx/frontend.conf   生产前端静态 + /api 反向代理
-Dockerfile                   多阶段：frontend-build → nginx 前端 / 纯 API 后端
-docs/                        设计、边界、上下文、前后端分离、提示词/评测研究
-```
-
-请求路径：
+<details>
+<summary><b>模块化工程结构</b></summary>
 
 ```text
-浏览器前端 (5173 / 4173 / 5180 / nginx 8080)
-   └─ /api/* 同源代理 ─→ FastAPI 后端 (8787)
-                           └─ RunService → SubAgentOrchestrator
-                                               ├─ Main Agent run_loop
-                                               ├─ SubAgent runtime(s)
-                                               ├─ SQLite (data/) + 文件系统 (runs/)
-                                               └─ Provider / Tools / TestRunner / Deployment
+frontend/                          独立 Vite 前端控制台（原生 JS/CSS）
+  src/main.js                      模块入口
+  src/js/app_*.js                  核心状态、渲染、流式同步与交互动作
+  src/js/inspector*.js             执行轨迹、上下文压力指标与双轨 SVG 图表
+  src/js/views_*.js                用量账单、回归评测、记忆、规则、MCP 与设置页
+  src/js/users*.js                 多用户与权限管理视图
+  src/styles/*.css                 分域样式与设计令牌
+
+src/multijagent/                   Python 后端核心
+  cli/                             CLI 入口与交互式 REPL（multijagent chat）
+  web/                             纯 JSON/SSE FastAPI 控制面（schemas / routes_* / app）
+  service/                         RunService 生命周期、工作区与流式中心
+  db/                              SQLite 持久化分层（runs / tasks / memory / events / usage）
+  storage/                         沙盒工作区边界、.gitignore 过滤、代码检索与产物存储
+  policy/                          三态命令策略词法解析与评估引擎
+  users/                           多用户认证、RBAC 权限与审计
+  subagents/
+    runtime/                       事件驱动 Actor 邮箱、Turn Yield、并发子代理池与执行循环
+    context_event_log.py           DSH 追加式上下文事件日志与 surfaceOp 重放
+    spill_store.py                 超大工具输出溢出落盘与分段读取
+    context_mgmt.py                Token 锚点计量与 In-History 摘要压缩
+    harness.py / profiles.py       安全宪法护栏与动态角色提示词分层
 ```
 
-后端只持有 JSON/SSE API 与运行数据；前端为纯静态构建产物，开发用 Vite、生产由 nginx 提供静态文件并反代 `/api`。同源代理是 `SameSite=Strict` 登录 Cookie 与 SSE 正常工作的前提；跨域分离部署需要额外设计 CORS/Cookie。
+</details>
 
-### 上下文管理与历史语义
-
-- 模型上下文存储在 `runs.messages_json` / `subagents.messages_json`；压缩只改这份模型窗口，同时原始片段归档在 `runs/<run_id>/runtime/context_compactions/*.json`。
-- `conversation_turns` 是给 UI 的追加式对话记录，不是模型输入。
-- 每次调用快照 `runs/<run_id>/runtime/llm_calls/<step>.json` 包含 prompt、buckets、context window/threshold、hash 等；上下文透视把相邻快照的缓存变化归因为 `cold_start` / `cache_hit` / `large_append` / `cache_break`。
-- **当前不是完整事件溯源**：恢复以最后一次保存的 `messages_json` 为准，不是从 append-only 事件日志重建。该边界的详细说明见 [docs/context-management.md](docs/context-management.md)。
-- token 压力是“网关 usage 锚点 + 启发式增量”，不是精确 tokenizer；阈值是提前压缩的软目标。真实窗口以 provider 声明与 `usage` 为准。
-
-## 工程回归评测（Eval Harness）
-
-`基准评测` 页面已更名为 **工程回归评测**：它运行确定性的本机工程检查（安全拦截、只读零写入、工作区隔离、checkpoint 回滚、失败熔断、环境变量脱敏）以及从历史失败 run 收集的回归用例。
-
-- 它**不是** SWE-bench Verified / Terminal-Bench 这类模型能力 benchmark；单次通过率只用于工程防回退。
-- 当前页面会明确显示这一定位；`multijagent eval` / `POST /api/evals/run` 运行的是回归集。
-- 关于 DSH、Claude Code、Codex 的提示词分层与 Anthropic/OpenAI 的评测实践，见 [docs/prompt-and-eval-research.md](docs/prompt-and-eval-research.md)。建议下一步：给失败回放增加真实 fail-to-pass grader，再拆 capability / regression 两个 suite。
-
-## 验证
+<details>
+<summary><b>本地全量校验与 Docker 部署</b></summary>
 
 ```powershell
-# 完整本地验证（Windows PowerShell；Linux/macOS 用 scripts/verify.sh）
+# 一键全量校验（ruff、compileall、前端语法/构建/预算校验、pytest）
 .\scripts\verify.ps1
 
-# 可选真实浏览器 UI 冒烟（需要 Chrome + Playwright）
+# 真实 Chrome Playwright UI 冒烟测试（35 项核心交互与无溢出检查）
 .\.venv\Scripts\python.exe -m pip install -e ".[browser]"
-$env:MULTIJ_FRONTEND_URL = "http://127.0.0.1:4173"   # 或本机实际预览端口，例如 5180
-.\.venv\Scripts\python.exe scripts\browser_smoke.py --dashboard-url $env:MULTIJ_FRONTEND_URL
+.\.venv\Scripts\python.exe scripts\browser_smoke.py --channel chrome --dashboard-url http://127.0.0.1:5173
 ```
 
-- `verify` 的顺序：ruff → compileall → 前端 `npm run check` / `npm run build` / dist 断言 → `pytest`。
-- 当前自动化测试约 137 项；具体通过数、skip 项及前端构建 hash 以每次 `verify` 输出为准。
-- `browser_smoke.py` 覆盖：会话首页、执行轨迹、上下文透视、图表双轨/融合、暗色/亮色、协同成员入口、权限菜单、新建任务弹窗、角色模板/账单/回归/记忆/规则/MCP/设置/用户等全部侧栏视图、桌面与 390px 响应式。
-- Docker 相关内容可通过 `docker compose config -q` 静态检查；真正 `docker compose up --build` 需本机 Docker daemon 运行。GitHub Actions workflow 见 [.github/workflows/ci.yml](.github/workflows/ci.yml)（Python 3.11–3.13 矩阵、前端构建、wheel-only package 校验）。
+生产环境支持 Docker Compose（`Dockerfile` + `deploy/nginx/frontend.conf`），通过同源 `/api/*` 反向代理同时托管静态前端与 FastAPI 控制面。
 
-## 文档
+</details>
+
+---
+
+## 📚 深入文档
 
 - [上下文管理与压缩实测](docs/context-management.md)
 - [提示词分层与 Agent 评测调研](docs/prompt-and-eval-research.md)
-- [前后端分离改造说明](docs/frontend-backend-separation.md)
-- [安全边界](docs/security.md)
-- [架构说明](docs/architecture.md)（包含历史设计；以本次前后端分离/上下文/提示词文档为最新补充）
-- [产品差距与演进路线（Backlog）](docs/product-backlog.md)（对标主流 Agent 的差距清单 + 带 ID 的可领取任务，逐条改造用）
-- [改动流程（审计 → 改动 → 合并）](docs/change-process.md)（门禁 G0–G6、审计三查、提交规范、回滚与自修改风险）
+- [前后端分离架构说明](docs/frontend-backend-separation.md)
+- [安全边界与 Harness 设计](docs/security.md)
+- [产品演进路线（Backlog）](docs/product-backlog.md)
 - [更新日志](CHANGELOG.md)
 
-## 已知边界
+## 📄 开源协议
 
-- 未实现 DSH 式完整事件溯源 Session；当前恢复依赖 `messages_json` 快照，压缩原文在旁路归档而非可回放事件流。
-- 上下文测压不是精确 tokenizer；摘要调用与普通调用分开记录，但 UI 会明确标注是否包含摘要。
-- 前端交互仍使用原生 JS + `window.MJ` 全局，只由 Vite 打包，不是框架化组件工程。
-- 生产容器的 nginx/Compose 路径需在可用 Docker 环境实测；本机若 Docker daemon 未启动，只验证配置语法与 CI 工作流。
-- 普通知识问答默认不写文件、不派子 Agent；如果用户明确要求“写成文件/报告/代码”，才会进入交付型工作区流程。
-
-## 许可
-
-MIT，见 [LICENSE](LICENSE)。
+本项目基于 [MIT License](LICENSE) 开源。
