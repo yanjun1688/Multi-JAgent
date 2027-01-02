@@ -717,7 +717,7 @@ def test_policy_engine_is_wired_into_backend() -> None:
     assert "policy.evaluate_tool_call(" in checkpoints_src
     assert "policy.grant_allow_session(" in checkpoints_src
 
-    tools_src = _read(ROOT / "src" / "multijagent" / "subagents" / "tools.py")
+    tools_src = _read(ROOT / "src" / "multijagent" / "subagents" / "tools" / "__init__.py")
     assert "import policy" in tools_src
     assert "policy.evaluate_tool_call(" in tools_src
     assert "policy.EVENT_TYPE_POLICY_DECISION" in tools_src
