@@ -745,3 +745,288 @@ def test_failed_subagent_resume_and_dangling_tool_call_sanitization(settings) ->
     assert sanitized[-1]["role"] == "tool"
     assert sanitized[-1]["tool_call_id"] == "call-2"
     assert sanitized[-1]["name"] == "list_files"
+
+
+# ---------------------------------------------------------------------------
+# 9. Strengthened edge-case & concurrency tests
+# ---------------------------------------------------------------------------
+
+
+def test_turn_yield_parallel_two_subagents_staggered_completion(settings) -> None:
+    class _StaggeredTwoProvider(LLMProvider):
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self._turns: dict[str, int] = {}
+            self.received_roles: set[str] = set()
+
+        def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+            is_main = any(t["function"]["name"] == "finish_task" for t in tools)
+            if is_main:
+                with self._lock:
+                    turn = self._turns.get("main", 0)
+                    self._turns["main"] = turn + 1
+                if turn == 0:
+                    return LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="sp-a",
+                                name="spawn_subagent",
+                                arguments={
+                                    "agent_type": "explorer",
+                                    "role": "并发侦察A",
+                                    "task": "完成并发侦察任务 A",
+                                    "background": True,
+                                },
+                            ),
+                            ToolCall(
+                                id="sp-b",
+                                name="spawn_subagent",
+                                arguments={
+                                    "agent_type": "explorer",
+                                    "role": "并发侦察B",
+                                    "task": "完成并发侦察任务 B",
+                                    "background": True,
+                                },
+                            ),
+                        ]
+                    )
+                joined_user = "\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
+                if "并发侦察A" in joined_user:
+                    self.received_roles.add("A")
+                if "并发侦察B" in joined_user:
+                    self.received_roles.add("B")
+                if len(self.received_roles) < 2:
+                    return LLMResponse(content="继续让出轮次等待剩余后台子代理。")
+                return LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="fin-2",
+                            name="finish_task",
+                            arguments={"summary": "双并发完成", "final_response": "A 和 B 均已通过事件通知送达。"},
+                        )
+                    ]
+                )
+
+            sys_txt = str(messages[0].get("content") or "")
+            is_b = "并发侦察B" in sys_txt
+            time.sleep(0.14 if is_b else 0.04)
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="r-sub",
+                        name="reply_to_parent",
+                        arguments={"status": "completed", "summary": "done", "reply": "B" if is_b else "A"},
+                    )
+                ]
+            )
+
+    provider = _StaggeredTwoProvider()
+    _svc, db, orch, run_id = _make_orchestrator(settings, provider)
+    res = orch.run(run_id)
+    assert res["status"] == "completed"
+    assert provider.received_roles == {"A", "B"}
+    events = (db.get_run(run_id) or {}).get("events", [])
+    assert any(e.get("type") == "agent_turn_yielded" for e in events)
+
+
+def test_turn_yield_wakes_on_background_subagent_failure_and_resumes(settings) -> None:
+    class _BgFailResumeProvider(LLMProvider):
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self._turns: dict[str, int] = {}
+            self.saw_failed_notif = False
+
+        def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+            is_main = any(t["function"]["name"] == "finish_task" for t in tools)
+            key = "main" if is_main else "sub"
+            with self._lock:
+                turn = self._turns.get(key, 0)
+                self._turns[key] = turn + 1
+
+            if is_main:
+                if turn == 0:
+                    return LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="sp-bg",
+                                name="spawn_subagent",
+                                arguments={
+                                    "agent_type": "coder",
+                                    "role": "后台容错员",
+                                    "task": "后台执行并允许失败后恢复",
+                                    "background": True,
+                                },
+                            )
+                        ]
+                    )
+                if turn == 1:
+                    return LLMResponse(content="让出轮次等待后台容错员结果。")
+                if turn == 2:
+                    joined_user = "\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
+                    assert 'kind="subagent_failed"' in joined_user
+                    self.saw_failed_notif = True
+                    import re
+
+                    m = re.search(r'source="(sa-[^"]+)"', joined_user)
+                    assert m is not None
+                    return LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="sm-res",
+                                name="send_subagent_message",
+                                arguments={
+                                    "subagent_id": m.group(1),
+                                    "message": "请原地恢复并完成",
+                                    "extra_turns": 5,
+                                },
+                            )
+                        ]
+                    )
+                return LLMResponse(
+                    tool_calls=[
+                        ToolCall(
+                            id="fin-bg",
+                            name="finish_task",
+                            arguments={"summary": "后台失败恢复完成", "final_response": "已收到失败通知并原地恢复。"},
+                        )
+                    ]
+                )
+
+            time.sleep(0.05)
+            if turn == 0:
+                raise RuntimeError("后台瞬时故障")
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="sub-ok",
+                        name="reply_to_parent",
+                        arguments={"status": "completed", "summary": "恢复完成", "reply": "ok"},
+                    )
+                ]
+            )
+
+    provider = _BgFailResumeProvider()
+    _svc, _db, orch, run_id = _make_orchestrator(settings, provider)
+    res = orch.run(run_id)
+    assert res["status"] == "completed"
+    assert provider.saw_failed_notif is True
+
+
+def test_turn_yield_respects_run_cancellation(settings) -> None:
+    yield_hit = threading.Event()
+
+    class _CancelWhileYieldProvider(LLMProvider):
+        def __init__(self) -> None:
+            self._lock = threading.Lock()
+            self.main_turn = 0
+
+        def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+            is_main = any(t["function"]["name"] == "finish_task" for t in tools)
+            if is_main:
+                with self._lock:
+                    cur = self.main_turn
+                    self.main_turn += 1
+                if cur == 0:
+                    return LLMResponse(
+                        tool_calls=[
+                            ToolCall(
+                                id="sp-slow",
+                                name="spawn_subagent",
+                                arguments={
+                                    "agent_type": "explorer",
+                                    "role": "长耗时侦察",
+                                    "task": "执行长耗时检查任务",
+                                    "background": True,
+                                },
+                            )
+                        ]
+                    )
+                yield_hit.set()
+                return LLMResponse(content="等待后台检查完成。")
+
+            time.sleep(1.5)
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="sub-done",
+                        name="reply_to_parent",
+                        arguments={"status": "completed", "summary": "ok", "reply": "ok"},
+                    )
+                ]
+            )
+
+    provider = _CancelWhileYieldProvider()
+    _svc, db, orch, run_id = _make_orchestrator(settings, provider)
+
+    def _cancel_soon() -> None:
+        yield_hit.wait(timeout=2.0)
+        time.sleep(0.06)
+        db.request_cancel(run_id)
+
+    t = threading.Thread(target=_cancel_soon, daemon=True)
+    t.start()
+    t0 = time.perf_counter()
+    res = orch.run(run_id)
+    elapsed = time.perf_counter() - t0
+    t.join(timeout=2.0)
+    assert res["status"] == "cancelled"
+    assert elapsed < 2.2
+
+
+def test_runtime_wait_timeout_returns_running_status(settings, tmp_path) -> None:
+    class _SleepyProvider(LLMProvider):
+        def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+            time.sleep(0.25)
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="r1",
+                        name="reply_to_parent",
+                        arguments={"status": "completed", "summary": "done", "reply": "ok"},
+                    )
+                ]
+            )
+
+    db = Database(settings.db_path)
+    artifacts = ArtifactStore(db, settings.runs_dir)
+    brief = TaskBrief(title="wait 超时测试", description="验证 wait 超时返回 running 且后续可继续等待完成")
+    run = db.create_run(
+        run_id="run-wait-timeout",
+        brief=brief,
+        provider="mock",
+        model="mock-1",
+        workspace_path=str(tmp_path / "ws"),
+    )
+    db.mark_run_running(run["id"])
+    ws = Workspace(tmp_path / "ws")
+    from multijagent.models import SpawnSubAgentArgs
+    from multijagent.tools.deployment import DeploymentManager
+    from multijagent.tools.testing import TestRunner
+
+    rt = SubAgentRuntime(
+        settings=settings,
+        db=db,
+        artifacts=artifacts,
+        workspace=ws,
+        test_runner=TestRunner(artifacts, settings.runs_dir),
+        deployment_manager=DeploymentManager(settings, artifacts),
+        run_id=run["id"],
+        provider_factory=lambda _m=None: _SleepyProvider(),
+        emit=lambda et, msg, aid, data: None,
+    )
+    try:
+        spawned = rt.spawn(
+            SpawnSubAgentArgs(agent_type="explorer", role="慢速者", task="等待超时测试任务", background=True),
+            parent_id="main-agent",
+            parent_label="主 Agent",
+            depth=1,
+        )
+        sid = spawned["subagent_id"]
+        res_timeout = rt.wait(subagent_ids=[sid], timeout_seconds=0.05)
+        assert res_timeout["results"][sid]["timeout"] is True
+        assert res_timeout["results"][sid]["status"] == "running"
+
+        res_done = rt.wait(subagent_ids=[sid], timeout_seconds=3.0)
+        assert res_done["results"][sid]["status"] == "completed"
+    finally:
+        rt.shutdown()

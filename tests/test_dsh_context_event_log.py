@@ -202,7 +202,7 @@ def test_in_history_compaction_reuses_warm_prefix_and_persists_event_log(setting
     provider = _InHistoryCompactProvider()
     _svc, _db, orch, run_id = _make_orchestrator(tight, provider)
     res = orch.run(run_id)
-    assert res["status"] == "completed"
+    assert res["status"] == "completed", res.get("error")
     assert len(provider.compaction_requests) >= 1
 
     req_msgs, req_tools = provider.compaction_requests[0]
@@ -338,7 +338,197 @@ def test_end_to_end_tool_output_spill_and_read_spilled_output(settings) -> None:
     (ws_dir / "huge.txt").write_text("\n".join(lines), encoding="utf-8")
 
     res = orch.run(run_id)
-    assert res["status"] == "completed"
+    assert res["status"] == "completed", res.get("error")
     assert provider.found_secret is True
     events = (db.get_run(run_id) or {}).get("events", [])
     assert any(e.get("type") == "tool_output_spilled" for e in events)
+
+
+# ---------------------------------------------------------------------------
+# 5. Strengthened edge-case & concurrency tests
+# ---------------------------------------------------------------------------
+
+
+def test_overflow_recovery_persists_dsh_event_log_and_succeeds(settings) -> None:
+    from multijagent.providers import ContextWindowExceeded
+
+    tight = settings.with_overrides(
+        context_window_tokens=3600,
+        max_output_tokens=200,
+        context_headroom_tokens=100,
+        context_threshold_ratio=0.85,
+        context_retain_ratio=0.15,
+        context_overflow_retries=1,
+    )
+
+    class _OverflowRecoverProvider(LLMProvider):
+        def __init__(self) -> None:
+            self.step = 0
+            self.raised_once = False
+
+        def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+            last_content = str(messages[-1].get("content") or "") if messages else ""
+            if "CONTEXT CHECKPOINT COMPACTION" in last_content:
+                return LLMResponse(
+                    content="溢出恢复摘要：已完成前期文件检查，继续完成任务。",
+                    usage={"prompt_tokens": 180, "completion_tokens": 25, "cached_tokens": 100},
+                )
+            cur = self.step
+            self.step += 1
+            if cur < 2:
+                return LLMResponse(
+                    tool_calls=[ToolCall(id=f"lf-{cur}", name="list_files", arguments={})],
+                    usage={"prompt_tokens": 220, "completion_tokens": 20, "cached_tokens": 100},
+                )
+            if not self.raised_once:
+                self.raised_once = True
+                raise ContextWindowExceeded("context length exceeded")
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="fin-ovf",
+                        name="finish_task",
+                        arguments={"summary": "溢出恢复完成", "final_response": "已触发溢出恢复并完成。"},
+                    )
+                ],
+                usage={"prompt_tokens": 240, "completion_tokens": 20, "cached_tokens": 150},
+            )
+
+    provider = _OverflowRecoverProvider()
+    _svc, _db, orch, run_id = _make_orchestrator(tight, provider)
+    res = orch.run(run_id)
+    assert res["status"] == "completed", res.get("error")
+    assert provider.raised_once is True
+
+    from multijagent.subagents.context_event_log import ContextEventLog
+
+    log_path = tight.runs_dir / run_id / "runtime" / "context_events" / "main-agent.jsonl"
+    events = ContextEventLog(log_path).all_events()
+    summaries = [e for e in events if e.type == "compaction/summary"]
+    assert len(summaries) >= 1
+    assert summaries[0].surface_op is not None
+    assert summaries[0].surface_op.get("op") == "replace"
+    ends = [e for e in events if e.type == "compaction/end" and e.data.get("ok") is True]
+    assert len(ends) >= 1
+
+
+def test_tool_result_prune_persists_replace_at_surface_op(settings) -> None:
+    tight = settings.with_overrides(
+        context_window_tokens=1800,
+        max_output_tokens=200,
+        context_headroom_tokens=100,
+        context_threshold_ratio=0.55,
+        context_retain_ratio=0.15,
+        context_tool_prune_threshold_chars=1200,
+        context_tool_prune_head_chars=300,
+        context_tool_prune_tail_chars=200,
+    )
+
+    class _PruneTriggerProvider(LLMProvider):
+        def __init__(self) -> None:
+            self.step = 0
+
+        def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> LLMResponse:
+            last_content = str(messages[-1].get("content") or "") if messages else ""
+            if "CONTEXT CHECKPOINT COMPACTION" in last_content:
+                return LLMResponse(
+                    content="已修剪并摘要。",
+                    usage={"prompt_tokens": 200, "completion_tokens": 20, "cached_tokens": 100},
+                )
+            cur = self.step
+            self.step += 1
+            if cur == 0:
+                return LLMResponse(
+                    tool_calls=[ToolCall(id="rf-prune", name="read_file", arguments={"path": "medium.txt"})],
+                    usage={"prompt_tokens": 300, "completion_tokens": 20, "cached_tokens": 100},
+                )
+            return LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        id="fin-prune",
+                        name="finish_task",
+                        arguments={"summary": "修剪测试完成", "final_response": "ok"},
+                    )
+                ],
+                usage={"prompt_tokens": 320, "completion_tokens": 20, "cached_tokens": 150},
+            )
+
+    provider = _PruneTriggerProvider()
+    _svc, _db, orch, run_id = _make_orchestrator(tight, provider)
+    ws_dir = tight.runs_dir / run_id / "workspace"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    (ws_dir / "medium.txt").write_text("M" * 4000, encoding="utf-8")
+
+    res = orch.run(run_id)
+    assert res["status"] == "completed", res.get("error")
+
+    from multijagent.subagents.context_event_log import ContextEventLog
+
+    log_path = tight.runs_dir / run_id / "runtime" / "context_events" / "main-agent.jsonl"
+    reloaded = ContextEventLog(log_path)
+    replace_at_evts = [
+        e
+        for e in reloaded.all_events()
+        if e.type == "compaction/summary" and (e.surface_op or {}).get("op") == "replace_at"
+    ]
+    assert len(replace_at_evts) >= 1
+    surface = reloaded.replay_surface()
+    assert any("[... tool result middle pruned ...]" in str(m.get("content") or "") for m in surface)
+
+
+def test_spill_store_pagination_eof_missing_and_thread_safety(tmp_path: Path) -> None:
+    from multijagent.subagents.spill_store import SpillStore
+
+    store = SpillStore(tmp_path / "spills", threshold_chars=50, head_chars=10, tail_chars=10)
+
+    missing = store.read("spill-9999-deadbeef")
+    assert missing["ok"] is False
+
+    sample = "0123456789" * 12  # 120 chars
+    sp = store.maybe_spill(sample, tool_name="run_command", tool_call_id="c1")
+    assert sp.spilled is True and sp.spill_id is not None
+
+    p0 = store.read(sp.spill_id, offset=0, limit=50)
+    assert p0["ok"] is True and p0["has_more"] is True and len(p0["content"]) == 50
+
+    eof = store.read(sp.spill_id, offset=9999, limit=100)
+    assert eof["ok"] is True and eof["content"] == "" and eof["has_more"] is False
+
+    # 8 concurrent threads spilling distinct payloads
+    results: list[tuple[int, str, str]] = []
+    lock = threading.Lock()
+
+    def _worker(idx: int) -> None:
+        payload = f"WORKER_{idx}_" + ("Z" * 100)
+        res = store.maybe_spill(payload, tool_name="grep_search", tool_call_id=f"t-{idx}")
+        assert res.spilled is True and res.spill_id is not None
+        with lock:
+            results.append((idx, res.spill_id, payload))
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=2.0)
+
+    assert len({r[1] for r in results}) == 8
+    for _idx, sid, orig in results:
+        got = store.read(sid, offset=0, limit=500)
+        assert got["ok"] is True and got["content"] == orig
+
+
+def test_context_event_log_resilient_to_corrupted_trailing_line(tmp_path: Path) -> None:
+    from multijagent.subagents.context_event_log import ContextEventLog
+
+    log_path = tmp_path / "corrupt.jsonl"
+    log = ContextEventLog(log_path)
+    m0 = {"role": "system", "content": "sys"}
+    m1 = {"role": "user", "content": "hello"}
+    log.append_message(m0)
+    log.append_message(m1)
+
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write('{"seq": 99, "broken_json": ')  # simulated crash mid-write
+
+    reloaded = ContextEventLog(log_path)
+    assert reloaded.replay_surface() == [m0, m1]
