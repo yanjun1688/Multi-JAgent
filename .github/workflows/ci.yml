@@ -143,6 +143,8 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm ci --no-audit --no-fund && npm run build
+      - name: Seed sample run for browser smoke
+        run: python -m multijagent run --provider demo --port 0
       - name: Start API and frontend preview
         run: |
           python -m multijagent dashboard --host 127.0.0.1 --port 8787 &
