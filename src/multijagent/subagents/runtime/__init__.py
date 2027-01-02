@@ -32,6 +32,7 @@ from ..profiles import (
 from ..telemetry import _estimate_context_buckets
 from .bg_context_mixin import BgContextMixin
 from .loop_mixin import RunLoopMixin
+from .mailbox import AgentMailbox, TaskNotification, format_notifications_message
 from .pool_mixin import SubAgentCancelled, SubAgentPoolMixin
 from .usage_mixin import UsageBudgetMixin
 
@@ -138,6 +139,8 @@ class SubAgentRuntime(BgContextMixin, UsageBudgetMixin, SubAgentPoolMixin, RunLo
         self._futures: dict[str, Future[dict[str, Any]]] = {}
         self._cancel_flags: dict[str, threading.Event] = {}
         self._steering_queue: deque[str] = deque()
+        self._mailbox = AgentMailbox()
+        self._done_cond = threading.Condition(self._lock)
         self._executor = ThreadPoolExecutor(
             max_workers=max(1, settings.max_concurrent_subagents),
             thread_name_prefix=f"subagent-{run_id[:12]}",
@@ -200,12 +203,27 @@ class SubAgentRuntime(BgContextMixin, UsageBudgetMixin, SubAgentPoolMixin, RunLo
 
         return self._executor.submit(_wrapped)
 
+    def _post_notification(self, notification: TaskNotification) -> None:
+        self._mailbox.post(notification)
+        with self._done_cond:
+            self._done_cond.notify_all()
+
+    def _notify_future_done(self) -> None:
+        with self._done_cond:
+            self._done_cond.notify_all()
+        self._mailbox.wake()
+
+    def has_steering(self) -> bool:
+        with self._lock:
+            return bool(self._steering_queue)
+
     def push_steering(self, message: str) -> None:
         clean = message.strip()
         if not clean:
             return
         with self._lock:
             self._steering_queue.append(clean)
+        self._mailbox.wake()
 
     def drain_steering(self) -> list[str]:
         with self._lock:
@@ -236,14 +254,17 @@ __all__ = [
     "DOOM_LOOP_REPEAT_LIMIT",
     "DOOM_LOOP_SAME_ERROR_LIMIT",
     "MAIN_AGENT_TOOLS",
+    "AgentMailbox",
     "EventSink",
     "ProviderFactory",
     "RunCancelled",
     "SubAgentCancelled",
     "SubAgentOrchestrator",
     "SubAgentRuntime",
+    "TaskNotification",
     "TokenBudgetExceeded",
     "create_provider",
+    "format_notifications_message",
     "_estimate_context_buckets",
     "_format_plan_markdown",
 ]

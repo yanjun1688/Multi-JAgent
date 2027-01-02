@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -19,6 +20,7 @@ from ..profiles import (
 )
 from ..streaming import _slugify
 from ..tools import AgentToolExecutor
+from .mailbox import TaskNotification
 
 EventSink = Callable[[dict[str, Any]], None]
 ProviderFactory = Callable[[str | None], LLMProvider]
@@ -26,6 +28,53 @@ ProviderFactory = Callable[[str | None], LLMProvider]
 
 class SubAgentCancelled(RuntimeError):
     pass
+
+
+def _sanitize_dangling_tool_calls(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure every assistant tool_call has a matching tool result before appending a new user turn."""
+    if not messages:
+        return []
+    out: list[dict[str, Any]] = []
+    i = 0
+    n = len(messages)
+    while i < n:
+        msg = messages[i]
+        out.append(msg)
+        if msg.get("role") == "assistant" and isinstance(msg.get("tool_calls"), list) and msg["tool_calls"]:
+            expected: list[tuple[str, str]] = []
+            for tc in msg["tool_calls"]:
+                if not isinstance(tc, dict):
+                    continue
+                tc_id = str(tc.get("id") or "").strip()
+                fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = str(fn.get("name") or tc.get("name") or "unknown")
+                if tc_id:
+                    expected.append((tc_id, tc_name))
+            seen_ids: set[str] = set()
+            j = i + 1
+            while j < n and messages[j].get("role") == "tool":
+                out.append(messages[j])
+                tid = str(messages[j].get("tool_call_id") or "").strip()
+                if tid:
+                    seen_ids.add(tid)
+                j += 1
+            for tc_id, tc_name in expected:
+                if tc_id not in seen_ids:
+                    out.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": tc_name,
+                            "content": json.dumps(
+                                {"ok": False, "error": "工具调用因中断未完成，已由恢复机制补齐。"},
+                                ensure_ascii=False,
+                            ),
+                        }
+                    )
+            i = j
+            continue
+        i += 1
+    return out
 
 
 class SubAgentPoolMixin:
@@ -72,6 +121,7 @@ class SubAgentPoolMixin:
             subagent_id,
             {"subagent_id": subagent_id},
         )
+        self._notify_future_done()
         return {"ok": True, "subagent_id": subagent_id, "status": "cancelled"}
 
     def spawn(
@@ -188,6 +238,7 @@ class SubAgentPoolMixin:
                     initial_files=[],
                     initial_artifacts=[],
                     workspace_override=target_ws,
+                    notify_parent=bool(args.background),
                 )
                 if wt_path is not None and self._worktree_mgr is not None:
                     merge_res = self._worktree_mgr.merge_back(subagent_id, wt_path)
@@ -204,6 +255,7 @@ class SubAgentPoolMixin:
 
         if args.background:
             future = self._submit_traced(runner)
+            future.add_done_callback(lambda _f: self._notify_future_done())
             with self._lock:
                 self._futures[subagent_id] = future
             return {
@@ -213,7 +265,7 @@ class SubAgentPoolMixin:
                 "agent_type": profile.name,
                 "status": "queued",
                 "background": True,
-                "message": "子代理已在后台启动，请稍后使用 wait_subagents 获取回复。",
+                "message": "子代理已在后台启动，完成后将自动推送 <task-notification>，也可使用 wait_subagents 显式等待。",
             }
         return runner()
 
@@ -258,7 +310,7 @@ class SubAgentPoolMixin:
             {"subagent_id": args.subagent_id, "preview": args.message[:200]},
         )
 
-        messages: list[dict[str, Any]] = list(record.get("messages") or [])
+        messages: list[dict[str, Any]] = _sanitize_dangling_tool_calls(list(record.get("messages") or []))
         if not messages:
             messages = [
                 {
@@ -285,7 +337,19 @@ class SubAgentPoolMixin:
         )
 
         write_scope = tuple(record.get("write_scope") or ())
-        max_turns = profile.max_turns or self.settings.subagent_max_turns
+        max_turns = args.extra_turns or profile.max_turns or self.settings.subagent_max_turns
+        prev_status = str(record.get("status") or "")
+        if prev_status in {"failed", "interrupted", "cancelled"}:
+            self._emit_raw(
+                "subagent_resumed",
+                f"{sender_label} 原地恢复子代理「{record['role']}」({args.subagent_id})（原状态：{prev_status}）",
+                args.subagent_id,
+                {
+                    "subagent_id": args.subagent_id,
+                    "previous_status": prev_status,
+                    "extra_turns": max_turns,
+                },
+            )
 
         def runner() -> dict[str, Any]:
             return self._execute_subagent(
@@ -302,10 +366,12 @@ class SubAgentPoolMixin:
                 initial_turns=int(record.get("turns") or 0),
                 initial_files=list(record.get("files_changed") or []),
                 initial_artifacts=list(record.get("artifacts") or []),
+                notify_parent=bool(args.background),
             )
 
         if args.background:
             future = self._submit_traced(runner)
+            future.add_done_callback(lambda _f: self._notify_future_done())
             with self._lock:
                 self._futures[args.subagent_id] = future
             return {
@@ -356,31 +422,40 @@ class SubAgentPoolMixin:
         while pending:
             if self._is_run_cancelled():
                 raise RunCancelled("用户已请求取消运行")
-            done_ids: list[str] = []
-            for sid, fut in pending.items():
-                if fut.done():
-                    done_ids.append(sid)
-                    results[sid] = fut.result()
-            for sid in done_ids:
-                pending.pop(sid)
-            if not pending:
-                break
-            if deadline is not None and time.monotonic() >= deadline:
-                for sid in pending:
-                    results[sid] = {"ok": False, "subagent_id": sid, "status": "running", "timeout": True}
-                break
-            time.sleep(0.05)
+            done_futs: list[tuple[str, Any]] = []
+            with self._done_cond:
+                for sid, fut in list(pending.items()):
+                    if fut.done():
+                        done_futs.append((sid, pending.pop(sid)))
+                if not done_futs and pending:
+                    remaining = (deadline - time.monotonic()) if deadline is not None else None
+                    if remaining is not None and remaining <= 0:
+                        for sid in pending:
+                            results[sid] = {"ok": False, "subagent_id": sid, "status": "running", "timeout": True}
+                        pending.clear()
+                        break
+                    wait_slice = min(remaining, 0.25) if remaining is not None else 0.25
+                    self._done_cond.wait(timeout=wait_slice)
+            for sid, fut in done_futs:
+                results[sid] = fut.result()
+                self._mailbox.consume_source(sid)
 
         if subagent_ids:
             for sid in subagent_ids:
                 if sid not in results:
                     row = self.db.get_subagent(sid)
                     results[sid] = row if row is not None else {"ok": False, "error": f"未知子代理: {sid}"}
+                    if row is not None and row.get("status") in {"completed", "failed", "cancelled"}:
+                        self._mailbox.consume_source(sid)
         return {"ok": True, "results": results, "completed": len(results)}
 
     def has_pending_background(self) -> bool:
         with self._lock:
             return any(not fut.done() for fut in self._futures.values())
+
+    def pending_background_ids(self) -> list[str]:
+        with self._lock:
+            return [sid for sid, fut in self._futures.items() if not fut.done()]
 
     def _build_subagent_initial_prompt(self, args: SpawnSubAgentArgs, write_scope: tuple[str, ...]) -> str:
         lines = [
@@ -426,6 +501,7 @@ class SubAgentPoolMixin:
         initial_files: list[str],
         initial_artifacts: list[str],
         workspace_override: Workspace | None = None,
+        notify_parent: bool = False,
     ) -> dict[str, Any]:
         self.db.start_subagent(subagent_id)
         executor = AgentToolExecutor(
@@ -504,7 +580,7 @@ class SubAgentPoolMixin:
                     "turns": turns_used,
                 },
             )
-            return SubAgentReply(
+            result_payload = SubAgentReply(
                 subagent_id=subagent_id,
                 role=role,
                 agent_type=profile.name,
@@ -517,6 +593,25 @@ class SubAgentPoolMixin:
                 input_tokens=persisted["input_tokens"],
                 output_tokens=persisted["output_tokens"],
             ).model_dump()
+            if notify_parent:
+                kind = "subagent_completed" if status == "completed" else "subagent_failed"
+                self._post_notification(
+                    TaskNotification(
+                        notification_id=f"notif-{uuid.uuid4().hex[:8]}",
+                        kind=kind,
+                        source_id=subagent_id,
+                        role=role,
+                        status=status,
+                        summary=summary,
+                        payload={
+                            "files_changed": files_changed,
+                            "artifacts": artifacts,
+                            "turns": turns_used,
+                            "reply": reply_text,
+                        },
+                    )
+                )
+            return result_payload
         except SubAgentCancelled:
             self.db.finish_subagent(
                 subagent_id,
@@ -530,6 +625,18 @@ class SubAgentPoolMixin:
                 error="已取消",
             )
             self._emit_raw("subagent_cancelled", f"子代理「{role}」已取消", subagent_id, {"subagent_id": subagent_id})
+            if notify_parent:
+                self._post_notification(
+                    TaskNotification(
+                        notification_id=f"notif-{uuid.uuid4().hex[:8]}",
+                        kind="subagent_cancelled",
+                        source_id=subagent_id,
+                        role=role,
+                        status="cancelled",
+                        summary="子代理已取消",
+                        payload={"error": "已取消", "files_changed": executor.files_changed},
+                    )
+                )
             return SubAgentReply(
                 subagent_id=subagent_id,
                 role=role,
@@ -583,6 +690,18 @@ class SubAgentPoolMixin:
                 error=err,
             )
             self._emit_raw("subagent_failed", f"子代理「{role}」失败：{err[:160]}", subagent_id, {"error": err})
+            if notify_parent:
+                self._post_notification(
+                    TaskNotification(
+                        notification_id=f"notif-{uuid.uuid4().hex[:8]}",
+                        kind="subagent_failed",
+                        source_id=subagent_id,
+                        role=role,
+                        status="failed",
+                        summary=f"执行异常：{err[:300]}",
+                        payload={"error": err, "files_changed": executor.files_changed},
+                    )
+                )
             return SubAgentReply(
                 subagent_id=subagent_id,
                 role=role,
@@ -601,3 +720,4 @@ class SubAgentPoolMixin:
                     provider.close()
                 except Exception:  # noqa: BLE001
                     pass
+            self._notify_future_done()

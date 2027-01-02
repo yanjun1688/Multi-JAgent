@@ -26,6 +26,7 @@ from ..context_mgmt import (
     select_summary_cut,
 )
 from ..streaming import _content_to_text
+from .mailbox import TaskNotification
 
 EventSink = Callable[[dict[str, Any]], None]
 ProviderFactory = Callable[[str | None], LLMProvider]
@@ -136,6 +137,24 @@ class BgContextMixin:
             t_o.join(timeout=2.0)
             t_e.join(timeout=2.0)
             entry["finished_at"] = time.time()
+            rc = proc.poll()
+            status = "stopped" if entry["stopped"] else ("completed" if rc == 0 else "failed")
+            self._post_notification(
+                TaskNotification(
+                    notification_id=f"notif-{uuid.uuid4().hex[:8]}",
+                    kind="bg_command_exited",
+                    source_id=task_id,
+                    role=agent_label,
+                    status=status,
+                    summary=f"后台命令 `{command[:80]}` 已结束（exit_code={rc}）",
+                    payload={
+                        "task_id": task_id,
+                        "exit_code": rc,
+                        "stdout_tail": entry["stdout"].tail(2000),
+                        "stderr_tail": entry["stderr"].tail(2000),
+                    },
+                )
+            )
 
         threading.Thread(target=_waiter, daemon=True).start()
         return {

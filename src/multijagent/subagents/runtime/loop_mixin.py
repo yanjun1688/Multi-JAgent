@@ -25,6 +25,7 @@ from ..profiles import (
 from ..streaming import _stream_with_sink
 from ..telemetry import _estimate_context_buckets, _scale_buckets_to_prompt
 from ..tools import AgentToolExecutor
+from .mailbox import format_notifications_message
 from .pool_mixin import SubAgentCancelled
 
 EventSink = Callable[[dict[str, Any]], None]
@@ -49,7 +50,6 @@ class RunLoopMixin:
         cancel_event: threading.Event | None = None,
     ) -> tuple[dict[str, Any], int]:
         tools = executor.schemas()
-        nudged_pending = False
         nudged_final_step = False
         recent_signatures: list[str] = []
         consecutive_failed_turns = 0
@@ -85,6 +85,20 @@ class RunLoopMixin:
                         f"已将用户实时纠偏指令注入主 Agent 上下文（{len(steers)} 条）",
                         agent_id,
                         {"count": len(steers), "preview": steers[-1][:200]},
+                    )
+
+                notes = self._mailbox.drain()
+                if notes:
+                    messages.append({"role": "user", "content": format_notifications_message(notes)})
+                    self._emit_raw(
+                        "task_notification_delivered",
+                        f"已向主 Agent 推送 {len(notes)} 条后台任务完成通知",
+                        agent_id,
+                        {
+                            "count": len(notes),
+                            "sources": [n.source_id for n in notes],
+                            "kinds": [n.kind for n in notes],
+                        },
                     )
 
             if is_subagent and max_turns >= 4 and _step_index == max_turns - 3:
@@ -272,14 +286,57 @@ class RunLoopMixin:
             if not response.tool_calls:
                 plain = (response.content or "").strip()
                 messages.append({"role": "assistant", "content": plain[:8000]})
-                if not is_subagent and self.has_pending_background() and not nudged_pending:
-                    nudged_pending = True
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": "仍有后台子代理尚未完成，请先调用 `wait_subagents` 获取结果，再调用 `finish_task` 回复用户。",
-                        }
+                if not is_subagent and self.has_pending_background():
+                    pending_ids = self.pending_background_ids()
+                    self._emit_raw(
+                        "agent_turn_yielded",
+                        f"主 Agent 让出轮次并休眠，等待 {len(pending_ids)} 个后台子代理完成事件",
+                        agent_id,
+                        {"pending_subagents": pending_ids, "reason": "awaiting_background_tasks"},
                     )
+                    while True:
+                        if self._is_run_cancelled():
+                            raise RunCancelled("用户已请求取消运行")
+                        notes = self._mailbox.wait_any(
+                            timeout=0.25,
+                            predicate=lambda: (
+                                self._is_run_cancelled()
+                                or self.has_steering()
+                                or not self.has_pending_background()
+                            ),
+                        )
+                        if self._is_run_cancelled():
+                            raise RunCancelled("用户已请求取消运行")
+                        if notes:
+                            messages.append({"role": "user", "content": format_notifications_message(notes)})
+                            self._emit_raw(
+                                "task_notification_delivered",
+                                f"唤醒主 Agent 并注入 {len(notes)} 条后台任务通知",
+                                agent_id,
+                                {
+                                    "count": len(notes),
+                                    "sources": [n.source_id for n in notes],
+                                    "kinds": [n.kind for n in notes],
+                                },
+                            )
+                            break
+                        if self.has_steering():
+                            break
+                        if not self.has_pending_background():
+                            trailing = self._mailbox.drain()
+                            if trailing:
+                                messages.append({"role": "user", "content": format_notifications_message(trailing)})
+                                self._emit_raw(
+                                    "task_notification_delivered",
+                                    f"唤醒主 Agent 并注入 {len(trailing)} 条后台任务通知",
+                                    agent_id,
+                                    {
+                                        "count": len(trailing),
+                                        "sources": [n.source_id for n in trailing],
+                                        "kinds": [n.kind for n in trailing],
+                                    },
+                                )
+                            break
                     continue
                 if is_subagent:
                     return {

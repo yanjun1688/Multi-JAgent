@@ -278,7 +278,7 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
     ),
     "spawn_subagent": _tool(
         "spawn_subagent",
-        "创建一个子代理并向其下达任务。同一轮次可调用多次实现并行执行；也可设置 background=true 后用 wait_subagents 等待。",
+        "创建一个子代理并向其下达任务。同一轮次可调用多次实现并行执行；设置 background=true 时，子代理完成后会自动通过 <task-notification> 事件推送结果（可直接结束本轮工具调用让出执行权等待唤醒，或用 wait_subagents 显式同步）。",
         {
             "agent_type": {"type": "string", "description": "子代理类型（如 explorer/architect/coder/reviewer/devops/general 或自定义类型）"},
             "role": {"type": "string", "description": "本次子代理的具体角色名称，如 '后端 API 工程师'"},
@@ -294,17 +294,18 @@ SUBAGENT_TOOL_SPECS: dict[str, dict[str, Any]] = {
     ),
     "send_subagent_message": _tool(
         "send_subagent_message",
-        "向已有子代理继续发送后续消息或返工要求，复用该子代理的上下文并获得最新回复。",
+        "向已有子代理继续发送后续消息、返工要求，或原地恢复 failed / interrupted / 达到最大步数的子代理（复用其持久化上下文与已改文件，无需冷启动）。",
         {
             "subagent_id": {"type": "string", "description": "目标子代理 ID"},
             "message": {"type": "string", "description": "补充指令、追问或修复要求"},
             "background": {"type": "boolean", "description": "是否后台异步执行，默认 false"},
+            "extra_turns": {"type": "integer", "minimum": 1, "maximum": 40, "description": "可选：恢复或续跑时授予的额外最大步数"},
         },
         ["subagent_id", "message"],
     ),
     "wait_subagents": _tool(
         "wait_subagents",
-        "等待一个或多个后台运行的子代理完成并返回它们的回复结果。",
+        "显式同步屏障：等待一个或多个后台运行的子代理完成并返回它们的回复结果（若不调用，系统也会在子代理完成时自动推送 <task-notification>）。",
         {
             "subagent_ids": {"type": "array", "items": {"type": "string"}, "description": "要等待的子代理 ID 列表；省略则等待全部未完成的后台子代理"},
             "timeout_seconds": {"type": "number", "minimum": 1, "maximum": 600, "description": "可选：等待超时秒数"},

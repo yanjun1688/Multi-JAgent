@@ -92,6 +92,7 @@ class SendSubAgentMessageArgs(BaseModel):
     subagent_id: str = Field(min_length=1, max_length=64)
     message: str = Field(min_length=1, max_length=8000)
     background: bool = False
+    extra_turns: int | None = Field(default=None, ge=1, le=40)
 
 
 class FinishTaskArgs(BaseModel):
