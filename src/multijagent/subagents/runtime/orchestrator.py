@@ -14,7 +14,7 @@ from ...config import Settings
 from ...db import Database
 from ...errors import RunCancelled, TokenBudgetExceeded
 from ...models import PACE_PRESETS
-from ...providers import LLMProvider, create_provider
+from ...providers import LLMProvider
 from ...storage import ArtifactStore, Workspace
 from ...tools.deployment import DeploymentManager
 from ...tools.testing import TestRunner
@@ -106,7 +106,9 @@ class SubAgentOrchestrator:
                 except Exception:  # noqa: BLE001 - 事件发射失败绝不影响 fallback 主流程
                     pass
 
-            provider = create_provider(
+            import multijagent.subagents.runtime as _runtime_pkg
+
+            provider = _runtime_pkg.create_provider(
                 settings,
                 model_override=model_override,
                 on_fallback=_on_fallback,

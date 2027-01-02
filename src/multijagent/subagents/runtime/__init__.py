@@ -16,7 +16,7 @@ from ...db import Database
 from ...errors import RunCancelled, TokenBudgetExceeded
 from ...mcp_client import MCPClientManager
 from ...memory import build_memory_index, load_project_rules
-from ...providers import LLMProvider
+from ...providers import LLMProvider, create_provider
 from ...skills import SkillEntry, discover_skills, format_skills_index
 from ...storage import ArtifactStore, Workspace
 from ...tools.deployment import DeploymentManager
@@ -29,6 +29,7 @@ from ..profiles import (
     WORKSPACE_WRITE_TOOLS,
     SubAgentRegistry,
 )
+from ..telemetry import _estimate_context_buckets
 from .bg_context_mixin import BgContextMixin
 from .loop_mixin import RunLoopMixin
 from .pool_mixin import SubAgentCancelled, SubAgentPoolMixin
@@ -242,5 +243,7 @@ __all__ = [
     "SubAgentOrchestrator",
     "SubAgentRuntime",
     "TokenBudgetExceeded",
+    "create_provider",
+    "_estimate_context_buckets",
     "_format_plan_markdown",
 ]

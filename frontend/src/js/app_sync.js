@@ -425,8 +425,8 @@
    */
   async function syncSelectedRun({ reason = 'poll', light = false } = {}) {
     const runId = state.selectedRunId;
-    if (!runId || state.flags.syncInFlight || pageUnloaded) return false;
-    state.flags.syncInFlight = true; // 防重入
+    if (!runId || flags.syncInFlight || flags.pageUnloaded) return false;
+    flags.syncInFlight = true; // 防重入
     let remote = null;
     let remoteTasks = null;
     try {
@@ -439,7 +439,7 @@
       warnSyncFailure(err);
       return false;
     } finally {
-      state.flags.syncInFlight = false;
+      flags.syncInFlight = false;
     }
     if (state.selectedRunId !== runId) return false;
 

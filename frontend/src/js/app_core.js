@@ -36,8 +36,8 @@
   const KBD_SEARCH = window.MJ.constants.KBD_SEARCH;
 
 
-  const render = (...args) => A.render(...args);
-  const renderOverlays = (...args) => A.renderOverlays(...args);
+  const render = (...args) => window.MJ._app.render(...args);
+  const renderOverlays = (...args) => window.MJ._app.renderOverlays(...args);
 
   const state = {
     theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',

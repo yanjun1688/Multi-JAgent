@@ -114,7 +114,7 @@ def dashboard_binding_error(settings: Any) -> str | None:
 
 
 def _cmd_dashboard(args: argparse.Namespace) -> int:
-    from .web.app import create_app
+    from ..web.app import create_app
 
     settings = _settings_from_args(args)
     binding_error = dashboard_binding_error(settings)
