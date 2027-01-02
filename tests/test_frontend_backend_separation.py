@@ -186,7 +186,8 @@ def test_frontend_app_js_keeps_xss_and_a11y_hardening() -> None:
 
 
 def test_frontend_styles_css_keeps_a11y_and_relative_assets() -> None:
-    css = (FRONTEND / "src" / "styles.css").read_text(encoding="utf-8")
+    css_files = [FRONTEND / "src" / "styles.css", *sorted((FRONTEND / "src" / "styles").glob("*.css"))]
+    css = "\n".join(p.read_text(encoding="utf-8") for p in css_files if p.is_file())
     for required in STYLES_CSS_REQUIRED:
         assert required in css, f"frontend/src/styles.css 缺少 {required!r}"
     assert "/static/" not in css

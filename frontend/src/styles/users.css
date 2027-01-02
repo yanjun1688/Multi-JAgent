@@ -1,0 +1,334 @@
+/* ==========================================================================
+   Users & Permissions View (.users-*) — appended by user-module frontend wiring
+   ========================================================================== */
+.users-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.users-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: var(--tix-surface);
+  border: 1px solid var(--tix-card-border);
+  border-radius: 14px;
+}
+
+.users-toolbar .home-ws-input,
+.users-form .home-ws-input {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--tix-border);
+  background: var(--tix-surface-2);
+  color: var(--tix-text);
+  font-size: 13px;
+}
+
+.users-toolbar .home-ws-input:focus,
+.users-form .home-ws-input:focus {
+  outline: none;
+  border-color: var(--tix-border-strong);
+  background: var(--tix-surface);
+}
+
+.users-toolbar-spacer {
+  flex: 1;
+}
+
+.users-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.users-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  background: var(--tix-surface);
+  border: 1px solid var(--tix-card-border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.users-table thead th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tix-text-tertiary);
+  background: var(--tix-surface-2);
+  border-bottom: 1px solid var(--tix-divider);
+  white-space: nowrap;
+}
+
+.users-table tbody td {
+  padding: 10px 12px;
+  color: var(--tix-text-secondary);
+  border-bottom: 1px solid var(--tix-divider);
+  vertical-align: middle;
+}
+
+.users-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.users-table tbody tr:hover {
+  background: var(--tix-primary-soft);
+}
+
+.users-table .users-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.users-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.users-badge.is-admin {
+  color: var(--tix-violet);
+  background: var(--tix-violet-soft);
+  border-color: var(--tix-violet);
+}
+
+.users-badge.is-member {
+  color: var(--tix-info);
+  background: var(--tix-info-soft);
+  border-color: var(--tix-info);
+}
+
+.users-badge.is-viewer {
+  color: var(--tix-text-secondary);
+  background: var(--tix-surface-3);
+  border-color: var(--tix-border-strong);
+}
+
+.users-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.users-status.is-active {
+  color: var(--tix-success);
+  background: var(--tix-success-soft);
+}
+
+.users-status.is-disabled {
+  color: var(--tix-danger);
+  background: var(--tix-danger-soft);
+}
+
+.users-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  padding: 14px;
+  background: var(--tix-surface);
+  border: 1px solid var(--tix-card-border);
+  border-radius: 14px;
+}
+
+.users-form .users-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.users-form .users-field > label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tix-text-tertiary);
+}
+
+.users-form .users-field-hint {
+  font-size: 11px;
+  color: var(--tix-text-tertiary);
+}
+
+.users-form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--tix-divider);
+}
+
+.users-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  padding: 10px 2px 0;
+  font-size: 12px;
+  color: var(--tix-text-tertiary);
+}
+
+.users-pager button {
+  min-width: 32px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--tix-border);
+  background: var(--tix-surface);
+  color: var(--tix-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.users-pager button:hover:not(:disabled) {
+  border-color: var(--tix-border-strong);
+  color: var(--tix-text);
+  background: var(--tix-surface-2);
+}
+
+.users-pager button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.users-secret {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px dashed var(--tix-warning);
+  background: var(--tix-warning-soft);
+  color: var(--tix-text);
+}
+
+.users-secret .users-secret-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tix-warning);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.users-secret .users-secret-value {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--tix-border);
+  background: var(--tix-surface);
+  color: var(--tix-text);
+  font-size: 12.5px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.users-secret .users-secret-hint {
+  font-size: 11.5px;
+  color: var(--tix-text-secondary);
+}
+
+.users-secret .users-secret-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.users-me-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--tix-card-border);
+  background: var(--tix-surface-2);
+  color: var(--tix-text-secondary);
+  font-size: 13px;
+}
+
+.users-me-card .users-me-name {
+  font-weight: 700;
+  color: var(--tix-text);
+}
+
+.users-me-card .users-me-meta {
+  font-size: 11.5px;
+  color: var(--tix-text-tertiary);
+}
+
+.users-me-card .users-me-spacer {
+  flex: 1;
+}
+
+.users-empty {
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px dashed var(--tix-border);
+  background: var(--tix-surface-2);
+  color: var(--tix-text-tertiary);
+  font-size: 13px;
+  text-align: center;
+}
+
+@media (max-width: 680px) {
+  .users-table thead {
+    display: none;
+  }
+  .users-table tbody td {
+    display: block;
+    border-bottom: 1px solid var(--tix-divider);
+  }
+  .users-table .users-actions {
+    justify-content: flex-start;
+  }
+}
+
+/* ---- 用户视图：认证卡片容器 / 提示条（users.js renderAuthForm 实际输出类名） ---- */
+.u-auth-wrap {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+
+.u-auth-wrap > .users-auth-msg {
+  flex: 0 0 100%;
+  margin-bottom: 0;
+}
+
+@media (max-width: 680px) {
+  .u-auth-wrap {
+    gap: 10px;
+  }
+  .u-auth-wrap > .tix-card {
+    min-width: 0;
+    flex-basis: 100%;
+  }
+}
+

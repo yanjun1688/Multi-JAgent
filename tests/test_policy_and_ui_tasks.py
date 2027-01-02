@@ -618,7 +618,8 @@ def test_inspector_js_exposes_task_ledger_and_policy_helpers() -> None:
 
 def test_task_status_badges_cover_all_four_statuses() -> None:
     inspector_text = _read(INSPECTOR_JS)
-    css = _read(STYLES_CSS)
+    css_files = [STYLES_CSS, *sorted((FRONTEND / "src" / "styles").glob("*.css"))]
+    css = "\n".join(_read(p) for p in css_files if p.is_file())
 
     assert "TASK_STATUS_LABEL[status] || status" in inspector_text
     for status in ("pending", "in_progress", "done", "blocked"):
